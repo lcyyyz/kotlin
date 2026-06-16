@@ -5,9 +5,9 @@
 
 package org.jetbrains.kotlin.konan.test.gcfuzzing.dsl
 
-import org.jetbrains.kotlin.konan.test.gcfuzzing.translation.KotlinConfig
-import org.jetbrains.kotlin.konan.test.gcfuzzing.translation.KotlinOutput
-import org.jetbrains.kotlin.konan.test.gcfuzzing.translation.produceKotlin
+import org.jetbrains.kotlin.konan.test.gcfuzzing.translation.CangjieConfig
+import org.jetbrains.kotlin.konan.test.gcfuzzing.translation.CangjieOutput
+import org.jetbrains.kotlin.konan.test.gcfuzzing.translation.produceCangjie
 import java.io.File
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -30,22 +30,22 @@ class Config(
 }
 
 class Output(
-    val kotlin: KotlinOutput,
+    val cangjie: CangjieOutput,
 ) {
     fun save(root: File) {
         root.mkdirs()
-        root.resolve(kotlin.filename).writeText(kotlin.contents)
+        root.resolve(cangjie.filename).writeText(cangjie.contents)
     }
 }
 
 fun Program.translate(config: Config = Config.DEFAULT): Output {
-    val kotlinConfig = KotlinConfig(
+    val cangjieConfig = CangjieConfig(
         moduleName = "ktlib",
         maximumStackDepth = config.maximumStackDepth,
         mainLoopRepeatCount = config.mainLoopRepeatCount,
         maxThreadCount = config.maxThreadCount,
         softTimeout = config.softTimeout,
     )
-    val kotlin = produceKotlin(kotlinConfig)
-    return Output(kotlin)
+    val cangjie = produceCangjie(cangjieConfig)
+    return Output(cangjie)
 }

@@ -21,9 +21,9 @@ private fun assertFilesEqual(expected: java.io.File, actual: java.io.File) {
         expected, if (actual.isFile) actual.readText() else "", sanitizer = { it })
 }
 
-private fun assertKotlinFilesEqual(expectedDir: java.io.File, actualDir: java.io.File) {
-    val expectedFiles = expectedDir.list()?.filter { it.endsWith(".kt") }?.toSet().orEmpty()
-    val actualFiles = actualDir.list()?.filter { it.endsWith(".kt") }?.toSet().orEmpty()
+private fun assertCangjieFilesEqual(expectedDir: java.io.File, actualDir: java.io.File) {
+    val expectedFiles = expectedDir.list()?.filter { it.endsWith(".cj") }?.toSet().orEmpty()
+    val actualFiles = actualDir.list()?.filter { it.endsWith(".cj") }?.toSet().orEmpty()
     (expectedFiles + actualFiles).forEach { filename ->
         val expectedFile = java.io.File(expectedDir, filename)
         val actualFile = java.io.File(actualDir, filename)
@@ -42,7 +42,7 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
         val testBuildDir = resolveTestBuildDir(name)
         output.save(testBuildDir)
         val goldenDataDir = testDataDir.resolve(name)
-        assertKotlinFilesEqual(goldenDataDir, testBuildDir)
+        assertCangjieFilesEqual(goldenDataDir, testBuildDir)
         runDSL(name, output, testRunSettings.get<Timeouts>().executionTimeout)
     }
 
@@ -138,15 +138,15 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
         Program(
             definitions = listOf(
                 Definition.Class(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     listOf(Field.StrongRef, Field.StrongRef),
                 ),
                 Definition.Global(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     Field.StrongRef,
                 ),
                 Definition.Function(
-                    TargetLanguage.Kotlin, parameters = listOf(Parameter, Parameter), body = body
+                    TargetLanguage.Cangjie, parameters = listOf(Parameter, Parameter), body = body
                 ),
             ),
             mainBody = Body(
@@ -183,15 +183,15 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
         Program(
             definitions = listOf(
                 Definition.Class(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     listOf(Field.StrongRef),
                 ), Definition.Global(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     Field.StrongRef,
                 ), *bodies.flatMap { statements ->
                     listOf(
                         Definition.Function(
-                            TargetLanguage.Kotlin, parameters = listOf(Parameter), body = BodyWithReturn(
+                            TargetLanguage.Cangjie, parameters = listOf(Parameter), body = BodyWithReturn(
                                 body = Body(statements), returnExpression = LoadExpression.Default
                             )
                         ),
@@ -218,11 +218,11 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
         Program(
             definitions = listOf(
                 Definition.Class(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     listOf(Field.StrongRef, Field.StrongRef),
                 ),
                 Definition.Function(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     emptyList(),
                     body = BodyWithReturn(body = setFieldsBody, returnExpression = LoadExpression.Default)
                 ),
@@ -256,15 +256,15 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
         Program(
             definitions = listOf(
                 Definition.Global(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     Field.WeakRef,
                 ),
                 Definition.Class(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     listOf(Field.StrongRef, Field.WeakRef),
                 ),
                 Definition.Function(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     emptyList(),
                     body = BodyWithReturn(body = testFunBody, returnExpression = LoadExpression.Default)
                 ),
@@ -286,15 +286,15 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
         Program(
             definitions = listOf(
                 Definition.Class(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     listOf(Field.StrongRef, Field.StrongRef),
                 ),
                 Definition.Global(
-                    TargetLanguage.Kotlin,
+                    TargetLanguage.Cangjie,
                     Field.StrongRef,
                 ),
                 Definition.Function(
-                    TargetLanguage.Kotlin, listOf(Parameter, Parameter), BodyWithReturn(
+                    TargetLanguage.Cangjie, listOf(Parameter, Parameter), BodyWithReturn(
                         body = Body(
                             listOf(
                                 BodyStatement.Store(
@@ -311,7 +311,7 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                     )
                 ),
                 Definition.Function(
-                    TargetLanguage.Kotlin, listOf(Parameter), BodyWithReturn(
+                    TargetLanguage.Cangjie, listOf(Parameter), BodyWithReturn(
                         body = Body(
                             listOf(
                                 BodyStatement.Alloc(0, listOf()),
@@ -344,7 +344,7 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
     fun oom(testInfo: TestInfo) = runTest(testInfo) {
         val fieldsCount = 10
         val listsLengthCount = 100
-        fun defineNode() = Definition.Class(TargetLanguage.Kotlin, Array(fieldsCount) { Field.StrongRef }.toList())
+        fun defineNode() = Definition.Class(TargetLanguage.Cangjie, Array(fieldsCount) { Field.StrongRef }.toList())
         fun populateNode(classId: EntityId) = buildList {
             (0 until fieldsCount).forEach {
                 add(BodyStatement.Alloc(classId, emptyList()))
@@ -353,7 +353,7 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
         }
 
         fun definePopulateNodeAndReturnNext(classId: EntityId) = Definition.Function(
-            TargetLanguage.Kotlin, parameters = listOf(
+            TargetLanguage.Cangjie, parameters = listOf(
                 Parameter
             ), body = BodyWithReturn(Body(populateNode(classId)), returnExpression = LoadExpression.Local(0, Path(listOf(fieldsCount - 1))))
         )

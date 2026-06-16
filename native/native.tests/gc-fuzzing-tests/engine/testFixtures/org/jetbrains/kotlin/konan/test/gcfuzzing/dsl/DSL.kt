@@ -33,7 +33,7 @@ sealed interface Definition {
 }
 
 sealed interface TargetLanguage {
-    object Kotlin : TargetLanguage
+    object Cangjie : TargetLanguage
 }
 
 sealed interface Field {

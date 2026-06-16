@@ -1,0 +1,101 @@
+import std.ref.*
+
+interface IndexAccess {
+    func loadField(index: Int64): ?Object
+    func storeField(index: Int64, value: ?Object): Unit
+}
+
+extend Object {
+    public func loadField(index: Int64): ?Object {
+        match (this) {
+            case k: IndexAccess => k.loadField(index)
+            case _ => None
+        }
+    }
+
+    public func storeField(index: Int64, value: ?Object): Unit {
+        match (this) {
+            case k: IndexAccess => k.storeField(index, value)
+            case _ => ()
+        }
+    }
+}
+
+func call(localsCount: Int64, blockLocalsCount: Int64, block: (Int64) -> ?Object): ?Object {
+    let nextLocalsCount = localsCount + blockLocalsCount
+    if (nextLocalsCount > 200) {
+        return None
+    }
+    return block(nextLocalsCount)
+}
+
+class Class0 <: IndexAccess {
+    var f0: ?Object
+
+    public init(f0!: ?Object,
+    ) {
+        this.f0 = f0
+    }
+
+    public func loadField(index: Int64): ?Object {
+        match (index % 1) {
+            case 0 => f0
+            case _ => None
+        }
+    }
+
+    public func storeField(index: Int64, value: ?Object): Unit {
+        match (index % 1) {
+            case 0 => f0 = value
+            case _ => ()
+        }
+    }
+}
+
+private var g1: ?Object = None
+
+func fun2(localsCount: Int64, l0: ?Object): ?Object {
+    var l1: ?Object = Class0(l0);
+    var l2: ?Object = Class0(l1);
+    var l3: ?Object = Class0(l0);
+    return None;
+}
+
+func fun3(localsCount: Int64, l0: ?Object): ?Object {
+    var l1: ?Object = call(localsCount, 4, { x => fun2(x, l0) });
+    var l2: ?Object = call(localsCount, 4, { x => fun2(x, l1) });
+    var l3: ?Object = call(localsCount, 4, { x => fun2(x, l0) });
+    return None;
+}
+
+func fun4(localsCount: Int64, l0: ?Object): ?Object {
+    var l1: ?Object = l0;
+    var l2: ?Object = l1;
+    var l3: ?Object = l0;
+    return None;
+}
+
+func fun5(localsCount: Int64, l0: ?Object): ?Object {
+    var l1: ?Object = None;
+    l1 = None;
+    l1 = None;
+    l1 = None;
+    return None;
+}
+
+func mainBodyImpl(localsCount: Int64): ?Object {
+    var l0: ?Object = call(localsCount, 4, { x => fun2(x, None) });
+    return None
+}
+
+func mainBody(): Unit {
+    let localsCount = 0
+    call(localsCount, 1, { x => mainBodyImpl(x) });
+}
+
+main(): Int64 {
+    for (i in 0..100000) {
+        mainBody()
+    }
+    return 0
+}
