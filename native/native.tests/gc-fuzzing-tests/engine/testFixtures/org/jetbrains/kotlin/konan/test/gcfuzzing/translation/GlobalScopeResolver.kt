@@ -33,20 +33,15 @@ class GlobalScopeResolver private constructor(
         is Definition.Global -> false
     }
 
-    fun isAvailable(definition: Definition, contextLanguage: TargetLanguage): Boolean =
-        isExported(definition) || definition.targetLanguage == contextLanguage
+    private inline fun <reified T : Definition> resolveDefinition(id: EntityId): T? =
+        definitions.filterIsInstance<T>().findEntity(id)
 
-    private inline fun <reified T : Definition> resolveDefinition(id: EntityId, contextLanguage: TargetLanguage): T? =
-        definitions.filterIsInstance<T>().filter {
-            isAvailable(it, contextLanguage)
-        }.findEntity(id)
+    fun resolveFunction(id: EntityId): Definition.Function? =
+        resolveDefinition<Definition.Function>(id)
 
-    fun resolveFunction(id: EntityId, contextLanguage: TargetLanguage): Definition.Function? =
-        resolveDefinition<Definition.Function>(id, contextLanguage)
+    fun resolveClass(id: EntityId): Definition.Class? =
+        resolveDefinition<Definition.Class>(id)
 
-    fun resolveClass(id: EntityId, contextLanguage: TargetLanguage): Definition.Class? =
-        resolveDefinition<Definition.Class>(id, contextLanguage)
-
-    fun resolveGlobal(id: EntityId, contextLanguage: TargetLanguage): Definition.Global? =
-        resolveDefinition<Definition.Global>(id, contextLanguage)
+    fun resolveGlobal(id: EntityId): Definition.Global? =
+        resolveDefinition<Definition.Global>(id)
 }

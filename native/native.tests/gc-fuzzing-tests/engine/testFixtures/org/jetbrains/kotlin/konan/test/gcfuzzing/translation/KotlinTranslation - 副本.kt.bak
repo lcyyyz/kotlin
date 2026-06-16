@@ -1,0 +1,1094 @@
+/*
+ * Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
+ * Use of this source code is governed by the Apache 2.0 license that can be found in the license/LICENSE.txt file.
+ */
+
+// ============================================================
+// 【这个文件是干什么的？】
+// 把 DSL（抽象中间语言）翻译成 Kotlin 源代码（.kt 文件）。
+// DSL 就是一套数据结构（见 DSL.kt），描述了"有哪些类、有哪些函数、main 函数做什么"，
+// 这个文件把这些数据结构变成真正的 Kotlin 代码字符串。
+//
+// 【通俗类比】
+// 你去餐厅点了一个套餐（DSL 数据结构），后厨按照配方把这个套餐做出来（生成 .kt 代码）。
+// 套餐单上写的是："1号主菜 + 2号饮料"，后厨翻译成具体指令："拿鸡肉→切丁→炒辣椒→装盘"。
+//
+// 【这个文件的整体结构】
+// 1. KotlinOutput / KotlinConfig           → 数据类：输出的包装、配置参数
+// 2. fun Program.produceKotlin()           → ★ 整个翻译的入口
+// 3. class KotlinTranslationContext        → ★ 主翻译器（翻译 class、function、global）
+// 4. class KotlinBodyTranslationContext    → 函数体翻译器（翻译语句：Store/Load/Call...）
+// 5. class KotlinExpressionTranslationContext → 表达式翻译器（翻译表达式的值）
+// 6. fun LineBuilder.chainLoad()           → 辅助函数：生成"字段链式访问"
+// ============================================================
+
+package org.jetbrains.kotlin.konan.test.gcfuzzing.translation
+
+import org.jetbrains.kotlin.konan.test.gcfuzzing.dsl.*
+import kotlin.time.Duration
+
+// ============================================================
+// KotlinOutput：翻译产出的数据类，打包了"生成的 .kt 文件的一切"
+//
+// filename      → 生成的文件名，如 "ktlib.kt"
+// contents      → 生成的 .kt 文件的全部文本内容（就是一大段字符串）
+// args          → 传给 Kotlin/Native 编译器的参数
+//                  -Xstatic-framework：告诉编译器生成静态 framework（供 ObjC 调用）
+//                  -Xbinary=bundleId=...：bundle ID
+//                  -module-name ...：模块名
+// frameworkName → framework 的名字，ObjC 侧用它来 import
+// ============================================================
+class KotlinOutput(
+    val filename: String,
+    val contents: String,
+    val args: List<String>,
+    val frameworkName: String,
+)
+
+// ============================================================
+// KotlinConfig：翻译时用的配置
+//
+// cinteropModuleName → 从 ObjC 桥接过来的模块名，Kotlin 代码里要写 import cinterop.*
+// moduleName         → 当前 Kotlin 模块的名字（也是 package 名和 framework 名）
+// maximumStackDepth  → 栈深度上限，防止无限递归
+//                      到上限后直接 return null，不再执行
+// ============================================================
+class KotlinConfig(
+    val cinteropModuleName: String,
+    val moduleName: String,
+    val maximumStackDepth: Int,
+)
+
+// ╔══════════════════════════════════════════════════════════════╗
+// ║  ★★★  翻 译 入 口  ★★★                                     ║
+// ╚══════════════════════════════════════════════════════════════╝
+//
+// 这是整个翻译流程的起点。它做了 3 件事：
+//   ① 创建 GlobalScopeResolver — 扫描 Program 里的所有 definitions，
+//      记录每个 definition 在列表里的位置（后面靠这个位置来 ID→名字 映射）
+//   ② 创建 KotlinTranslationContext — 持有 config + scopeResolver + OutputFileBuilder
+//   ③ 调用 context.translate(program) — 真正开始翻译
+//
+// 【什么叫"靠位置来 ID→名字 映射"？】
+// DSL 里所有东西都不叫名字，而是用一个整数 ID 来引用：
+//   Store(Global(0, Path([1])))  意思是"往第 0 个全局变量的第 1 个字段写值"
+//   Call(5, args)                意思是"调用第 5 个函数"
+//
+// GlobalScopeResolver 就是做这种映射的：
+//   "第 0 个全局变量" → 在所有 Global 里找第 0 个 → 它在全局 definitions 里排第 2 → 名字叫 "g2"
+//   "第 5 个函数"     → 在所有 Function 里找第 5 个 → 它在全局 definitions 里排第 4 → 名字叫 "fun4"
+//
+// 因为用了取模（第0个 = 第1个 = 第N个，模掉总数后循环），所以任意整数都能找到合法目标。
+//
+fun Program.produceKotlin(config: KotlinConfig): KotlinOutput {
+    val context = KotlinTranslationContext(config, GlobalScopeResolver(this))
+    context.translate(this)
+    return KotlinOutput(
+        filename = "${config.moduleName}.kt",
+        contents = context.contents.toString(),
+        args = listOf("-Xstatic-framework", "-Xbinary=bundleId=${config.moduleName}", "-module-name", config.moduleName),
+        frameworkName = config.moduleName,
+    )
+}
+
+
+// ╔══════════════════════════════════════════════════════════════╗
+// ║  ★★★  全 局 翻 译 器  ★★★                                 ║
+// ╚══════════════════════════════════════════════════════════════╝
+//
+// 这个类负责"文件级别"的翻译——生成 import 语句、把所有 definition 变成 Kotlin 代码。
+// 它就像一个打印机，随时知道"接下来该输出什么"。
+//
+// 三个成员：
+//   config        → 配置参数
+//   scopeResolver → 负责"名字查找"（definition 在全局列表中的位置 → 名字）
+//   contents      → OutputFileBuilder，一个带自动缩进的 StringBuilder
+//
+private class KotlinTranslationContext(
+    private val config: KotlinConfig,
+    private val scopeResolver: GlobalScopeResolver,
+    val contents: OutputFileBuilder = OutputFileBuilder(),
+) {
+
+    // ============================================================
+    // translate()：主翻译方法
+    // 按顺序做三件大事：
+    //   ① 生成文件头（preamble）：注解、import、工具函数（固定模板，每个文件都一样）
+    //   ② 遍历 definitions，只翻译 targetLanguage=Kotlin 的那些 → 生成 class/function/global
+    //   ③ 翻译 mainBody → 生成程序入口函数
+    //
+    // 【为什么只翻译 Kotlin 目标的？】
+    // DSL 里同一个 Program 可能有 ObjC 目标和 Kotlin 目标的定义混合在一起。
+    // 这个文件只负责生成 .kt 文件 → 只处理 Kotlin 的。
+    // ObjC 目标的定义由 ObjCTranslation.kt 生成到 .m 文件。
+    // ============================================================
+    fun translate(program: Program) {
+
+        // ─── 第①步：生成固定模板的 preamble ───
+        // 下面的 raw(...) 输出了一大段和 DSL 输入无关的"基础设施代码"：
+        //   - @file:OptIn(...)     → 关闭 Kotlin/Native 实验性 API 的警告
+        //   - package ktlib        → 包声明
+        //   - import cinterop.*    → 引入 ObjC 桥接模块
+        //   - interface KotlinIndexAccess → 所有 Kotlin 类都要实现的接口
+        //   - loadField/storeField → 分发函数，运行时判断对象是 Kotlin 还是 ObjC
+        //   - spawnThread()        → 创建新线程（包裹 Worker.start）
+        //   - call()               → 带栈深度保护的函数调用包装
+        //   - alloc()              → 带内存压力检查的对象分配包装
+        //
+        // 注意 raw() 里的 ${...} 是 Kotlin 的字符串插值，
+        // 比如 ${config.moduleName} 会被替换成 "ktlib"。
+        ///
+        contents.apply {
+            raw(
+                """
+            |@file:OptIn(
+            |    kotlinx.cinterop.ExperimentalForeignApi::class,
+            |    kotlin.native.runtime.NativeRuntimeApi::class,
+            |    kotlin.experimental.ExperimentalNativeApi::class
+            |)
+            |
+            |package ${config.moduleName}
+            |
+            |import ${config.cinteropModuleName}.*
+            |import kotlin.native.concurrent.Worker
+            |import kotlin.native.ref.WeakReference
+            |
+            |interface KotlinIndexAccess {
+            |   fun loadKotlinField(index: Int): Any?
+            |   fun storeKotlinField(index: Int, value: Any?)
+            |}
+            |
+            |private fun Any.loadField(index: Int) = when (this) {
+            |    is KotlinIndexAccess -> loadKotlinField(index)
+            |    is ObjCIndexAccessProtocol -> loadObjCField(index)
+            |    else -> error("Invalid loadField call " + this)
+            |}
+            |
+            |private fun Any.storeField(index: Int, value: Any?) = when (this) {
+            |    is KotlinIndexAccess -> storeKotlinField(index, value)
+            |    is ObjCIndexAccessProtocol -> storeObjCField(index, value)
+            |    else -> error("Invalid storeField call " + this)
+            |}
+            |
+            |object WorkerTerminationProcessor {
+            |    private val processor = Worker.start()
+            |
+            |    fun terminateCurrent() {
+            |        val future = Worker.current.requestTermination()
+            |        processor.executeAfter(0L) { future.result }
+            |    }
+            |}
+            |
+            |private fun spawnThread(block: () -> Unit) {
+            |   if (!tryRegisterThread())
+            |       return
+            |   Worker.start().executeAfter(0L) {
+            |       block()
+            |       WorkerTerminationProcessor.terminateCurrent()
+            |       unregisterThread()
+            |   }
+            |}
+            |
+            |private inline fun call(localsCount: Int, blockLocalsCount: Int, block: (Int) -> Any?): Any? {
+            |    if (terminationRequest) return null
+            |    val nextLocalsCount = localsCount + blockLocalsCount
+            |    if (nextLocalsCount > ${config.maximumStackDepth}) {
+            |        return null
+            |    }
+            |    return block(nextLocalsCount)
+            |}
+            |
+            |var allocBlocker: Boolean = false
+            |var terminationRequest: Boolean = false
+            |
+            |fun performGC() { kotlin.native.runtime.GC.collect() }
+            |
+            |private inline fun alloc(block: () -> Any?): Any? {
+            |    if (!allocBlocker || !updateAllocBlocker()) return block()
+            |    return null
+            |}
+            |
+            |
+            """.trimMargin()
+            )
+        }
+
+        // ─── 第②步：翻译 definitions ───
+        // filter 只选出 targetLanguage = Kotlin 的定义
+        // 对于 Class → 生成 class ClassX(...) : KotlinIndexAccess { ... }
+        // 对于 Function → 生成 fun funX(localsCount, l0, l1...): Any? { ... }
+        // 对于 Global → 生成 private var gX: Any? = null
+        program.definitions.filter { it.targetLanguage is TargetLanguage.Kotlin }.forEach {
+            when (it) {
+                is Definition.Function -> translateFunctionDefinition(it)
+                is Definition.Global -> translateGlobalDefinition(it)
+                is Definition.Class -> translateClassDefinition(it)
+            }
+        }
+
+        // ─── 第③步：翻译程序入口 ───
+        // 生成 private fun mainBodyImpl() + fun mainBody()
+        translateMainFunction(program.mainBody)
+    }
+
+
+    // ============================================================
+    // translateField()：翻译一个"字段"（最小的数据存储单元）
+    //
+    // 参数：
+    //   field     → StrongRef 强引用 或 WeakRef 弱引用
+    //   name      → 字段在代码里的名字（"f0", "g2" 等）
+    //   init      → 初始值表达式（类字段 = 构造函数参数名，全局变量 = "null"）
+    //   isPrivate → 是否加 private 关键字
+    //
+    // 【StrongRef 和 WeakRef 的区别】
+    // ☆ StrongRef（强引用）：
+    //   直接存储 Any?，GC 不能回收被它引用的对象
+    //   生成代码：var f0: Any? = f0
+    //
+    // ☆ WeakRef（弱引用）：
+    //   外面包了一层 WeakReference，GC 可以回收被引用的对象
+    //   通过 getter/setter 自动解包/包装
+    //   生成代码：
+    //     private var f0Impl: WeakReference<Any>? = f0?.let { WeakReference(it) }
+    //     var f0: Any?
+    //         get() = f0Impl?.value           ← 读取时自动从 WeakReference 中取出值
+    //         set(value) { f0Impl = value?.let { WeakReference(it) } }  ← 写入时自动包装
+    //
+    //   为什么要测试弱引用？因为 GC 的弱引用处理非常容易出 bug。
+    // ============================================================
+    private fun translateField(field: Field, name: String, init: String, isPrivate: Boolean) {
+        val backingName = "${name}Impl"   // 弱引用时的后端存储变量名
+        when (field) {
+            is Field.StrongRef -> {
+                // 强引用：一行搞定
+                // 例：private var g2: Any? = null
+                // 例：var f0: Any? = f0
+                contents.lineEnd {
+                    if (isPrivate) append("private ")
+                    append("var $name: Any? = $init")
+                }
+            }
+            is Field.WeakRef -> {
+                // 弱引用：需要 getter/setter，因为要用 WeakReference 包一层
+                val asWeak = "?.let { WeakReference(it) }"
+                // 后端变量：private var f0Impl: WeakReference<Any>? = ...
+                contents.lineEnd("private var $backingName: WeakReference<Any>? = $init$asWeak")
+                // 对外的属性声明
+                contents.lineEnd {
+                    if (isPrivate) append("private ")
+                    append("var ${name}: Any?")
+                }
+                // getter：读取时从 WeakReference 中取出值，如果已被GC回收则为null
+                contents.lineEnd("    get() = $backingName?.value")
+                // setter：写入时把新值包成 WeakReference
+                contents.lineEnd("    set(value) { $backingName = value$asWeak }")
+            }
+        }
+    }
+
+
+    // ============================================================
+    // translateGlobalDefinition()：把 DSL 的一个 Global → Kotlin 的一个 var
+    //
+    // 【DSL 输入例子】
+    //   Definition.Global(targetLanguage=Kotlin, field=StrongRef)
+    //   这个 Global 在所有 definitions 中排第 2 位（索引=2）
+    //
+    // 【生成代码例子】
+    //   private var g2: Any? = null
+    //
+    // 命名规则：g + 全局索引 = "g2"
+    // 初始值：总是 "null"（全局变量没有构造函数来初始化）
+    // isPrivate：Global.isExported() 始终返回 false，所以总是 private
+    // ============================================================
+    private fun translateGlobalDefinition(definition: Definition.Global) {
+        translateField(
+            definition.field,                         // StrongRef 还是 WeakRef
+            scopeResolver.computeName(definition),    // 名字 = "g" + 索引，如 "g2"
+            "null",                                   // 初始值总是 null
+            !scopeResolver.isExported(definition)     // Global 永远 isExported=false → private
+        )
+    }
+
+
+    // ============================================================
+    // translateClassDefinition()：把 DSL 的一个 Class → Kotlin 的一个 class
+    //
+    // 【DSL 输入例子】
+    //   Definition.Class(targetLanguage=Kotlin, fields=[StrongRef, WeakRef])
+    //   这个 Class 在所有 definitions 中排第 0 位（索引=0）
+    //
+    // 【生成代码例子】
+    //   class Class0(f0: Any?, f1: Any?) : KotlinIndexAccess {
+    //       var f0: Any? = f0                              ← 强引用字段
+    //       private var f1Impl: WeakReference<Any>? = ...  ← 弱引用字段（后端）
+    //       var f1: Any?                                   ← 弱引用字段（对外）
+    //           get() = f1Impl?.value
+    //           set(value) { f1Impl = ... }
+    //
+    //       override fun loadKotlinField(index: Int): Any? {  ← 用整数读字段
+    //           return when (index % 2) {                     ← 取模映射
+    //               0 -> f0
+    //               1 -> f1
+    //               else -> null
+    //           }
+    //       }
+    //
+    //       override fun storeKotlinField(index: Int, value: Any?) { ← 用整数写字段
+    //           when (index % 2) {
+    //               0 -> f0 = value
+    //               1 -> f1 = value
+    //           }
+    //       }
+    //   }
+    //
+    // 【为什么要 KotonIndexAccess 接口？】
+    // ObjC 那边也有一个 ObjCIndexAccessProtocol 接口。
+    // 两个接口都有 loadField(index) / storeField(index, value) 方法。
+    // 这样 Kotlin 对象和 ObjC 对象就能用同一种方式互相访问字段。
+    //
+    // 【为什么用取模？】
+    // DSL 里所有字段访问都是整数 ID，不知道实际有几个字段。
+    // 取模保证无论 ID 多大都能映射到合法字段：index % fields.size。
+    // ============================================================
+    private fun translateClassDefinition(definition: Definition.Class) {
+
+        // ---- 类声明行 ----
+        // 生成：class Class0(f0: Any?, f1: Any?) : KotlinIndexAccess {
+        // isExported(Class) 始终返回 true → 不加 private
+        contents.line {
+            if (!scopeResolver.isExported(definition)) append("private ")
+            append("class ${scopeResolver.computeName(definition)}")
+
+            // 构造函数参数从字段列表生成：(f0: Any?, f1: Any?, ...)
+            parens {
+                definition.fields.forEachIndexed { index, _ ->
+                    arg("f${index}: Any?")
+                }
+            }
+
+            append(" : KotlinIndexAccess")
+        }
+
+        // ---- 类体 ----
+        contents.braces {
+
+            // ① 生成每个字段
+            // fields[0] → var f0: Any? = f0  （或 WeakRef 版本）
+            // fields[1] → var f1: Any? = f1
+            definition.fields.forEachIndexed { index, field ->
+                val name = "f${index}"
+                translateField(
+                    field,
+                    name,
+                    name,    // 初始值表达式 = 同名的构造函数参数
+                    false    // 类字段不加 private
+                )
+            }
+
+            // ② 生成 loadKotlinField(index) 方法
+            // 根据整数 ID 用取模分发到对应字段，返回其值
+            contents.line("override fun loadKotlinField(index: Int): Any?")
+            contents.braces {
+                if (definition.fields.isEmpty()) {
+                    // 没有字段 → 永远返回 null
+                    contents.lineEnd(text = "return null")
+                } else {
+                    // 有字段 → when(index % 字段数) { 0→f0, 1→f1, else→null }
+                    contents.line("return when (index % ${definition.fields.size})")
+                    contents.braces {
+                        definition.fields.forEachIndexed { index, _ ->
+                            contents.lineEnd(text = "$index -> f${index}")
+                        }
+                        contents.lineEnd(text = "else -> null")
+                    }
+                }
+            }
+            contents.lineEnd()
+
+            // ③ 生成 storeKotlinField(index, value) 方法
+            // 根据整数 ID 用取模分发到对应字段，写入值
+            contents.line("override fun storeKotlinField(index: Int, value: Any?)")
+            contents.braces {
+                if (definition.fields.isNotEmpty()) {
+                    contents.line("when (index % ${definition.fields.size})")
+                    contents.braces {
+                        definition.fields.forEachIndexed { index, _ ->
+                            contents.lineEnd(text = "$index -> f${index} = value")
+                        }
+                    }
+                }
+                // 注意：如果字段列表为空，storeKotlinField 的方法体是空的（什么都不做）
+            }
+        }
+        contents.lineEnd()
+    }
+
+
+    // ============================================================
+    // translateFunctionDefinition()：把 DSL 的一个 Function → Kotlin 的一个 fun
+    //
+    // 【DSL 输入例子】
+    //   Definition.Function(targetLanguage=Kotlin, parameters=[Parameter, Parameter], body)
+    //   这个 Function 在所有 definitions 中排第 4 位（索引=4）
+    //
+    // 【生成代码例子】
+    //   fun fun4(localsCount: Int, l0: Any?, l1: Any?): Any? {
+    //       ... (函数体的每一条语句) ...
+    //       return ... (返回值)
+    //   }
+    //
+    // 命名规则：fun + 全局索引 = "fun4"
+    //
+    // ☆ 注意 ☆ 每个函数都有一个隐藏的 localsCount 参数
+    // DSL 里没有定义它——是代码生成器自动加的。
+    // localsCount 用来追踪"当前嵌套调用深度"，防止无限递归。
+    //
+    // isExported(Function) 始终返回 true → 不加 private
+    // 因为 ObjC 侧也需要调用这些函数。
+    // ============================================================
+    private fun translateFunctionDefinition(definition: Definition.Function) {
+        contents.lineEnd()
+        contents.line {
+            if (!scopeResolver.isExported(definition)) append("private ")
+            append("fun ")
+            append(scopeResolver.computeName(definition))
+
+            // 生成参数列表：(localsCount: Int, l0: Any?, l1: Any?, ...)
+            parens {
+                // ★ 第一个参数永远是 localsCount（代码生成器自动追加）
+                arg("localsCount: Int")
+                // 然后才是 DSL 里定义的参数
+                definition.parameters.forEachIndexed { index, _ ->
+                    arg("l${index}: Any?")
+                }
+            }
+            append(": Any?")
+        }
+
+        // ---- 函数体 ----
+        contents.braces {
+            // bodyContext 创建"函数体翻译上下文"，预注册参数 l0, l1...
+            // 然后翻译函数体的每一条语句
+            bodyContext(definition.parameters) {
+                translateFunctionBody(definition.body)
+            }
+        }
+    }
+
+
+    // ============================================================
+    // translateMainFunction()：生成程序入口
+    //
+    // 生成两个函数：
+    //
+    //   ① private fun mainBodyImpl(localsCount: Int) {
+    //          ... (mainBody 中每条语句) ...
+    //      }
+    //
+    //   ② fun mainBody() {                           ← 外部入口
+    //          val localsCount = 0                    ← 从栈深度 0 开始
+    //          call(localsCount, N, { mainBodyImpl(it) })
+    //      }
+    //
+    // 为什么分两个函数？
+    //   mainBody() 是 ObjC 侧直接调用的，它内部包了一层 call() 来检查超时和栈深度。
+    //   mainBodyImpl 是实际逻辑，它的 localsCount 由 call() 传进来。
+    //   call() 的第二个参数 N = mainBody 里会产生新局部变量的语句数量。
+    // ============================================================
+    private fun translateMainFunction(body: Body) {
+        contents.lineEnd()
+
+        // ---- 内部实现函数：具体的逻辑在这里 ----
+        // private fun mainBodyImpl(localsCount: Int) {
+        contents.line("private fun mainBodyImpl(localsCount: Int)")
+        contents.braces {
+            // initialScope = emptyList()：mainBody 没有参数
+            bodyContext(emptyList()) {
+                translateBody(body)   // 逐条翻译 mainBody 的语句
+            }
+        }
+        contents.lineEnd()
+
+        // ---- 外部入口函数：包一层 call() ----
+        // fun mainBody() {
+        contents.line("fun mainBody()")
+        contents.braces {
+            bodyContext(emptyList()) {
+                contents.lineEnd("val localsCount = 0")   // 入口函数栈深度为 0
+                contents.lineEnd {
+                    expressionContext {
+                        // 调用 mainBodyImpl，包在 call() 里
+                        // 参数：函数名、预估栈增量、额外参数（无）
+                        translateFunctionCallExpressionImpl("mainBodyImpl", body.estimateLocalsCount(), emptyList())
+                    }
+                }
+            }
+        }
+    }
+
+
+    // ============================================================
+    // bodyContext()：创建函数体翻译的上下文环境
+    //
+    // initialScope = 函数的参数列表（[Parameter, Parameter] → l0, l1）
+    // 这些参数被预注册到 LocalScopeResolver 中，函数体内的语句可以通过 ID 引用它们。
+    //
+    // LocalScopeResolver 是干吗的？
+    //   - 管理局部变量（l0, l1, l2...）
+    //   - resolveLocal(0)：通过 ID 查局部变量
+    //   - allocateLocal：分配一个新的局部变量（l2, l3...）
+    //   - 查不到时 fallback 到 GlobalScopeResolver（查类、函数、全局变量）
+    // ============================================================
+    private inline fun bodyContext(initialScope: List<Parameter>, block: KotlinBodyTranslationContext.() -> Unit) =
+        KotlinBodyTranslationContext(
+            LocalScopeResolver(scopeResolver, TargetLanguage.Kotlin, initialScope),
+            contents,
+        ).run(block)
+}
+
+
+// ╔══════════════════════════════════════════════════════════════╗
+// ║  ★★★  函 数 体 翻 译 器  ★★★                              ║
+// ╚══════════════════════════════════════════════════════════════╝
+//
+// 这个类负责翻译函数体里面的五种语句：
+//   Alloc       → 创建对象      → var lX = alloc({ ClassN(...) })
+//   Load        → 读取值        → var lX = someExpression
+//   Store       → 写入值        → target = value  或  target?.storeField(idx, value)
+//   Call        → 调用函数      → var lX = call(localsCount, N, { funN(it, args) })
+//   SpawnThread → 开新线程      → spawnThread { ... }
+//  
+private class KotlinBodyTranslationContext(
+    private val scopeResolver: LocalScopeResolver,
+    private val contents: OutputFileBuilder,
+) {
+
+    // ============================================================
+    // lineWithNewLocal：分配一个新的局部变量，然后输出"var lX = ..."这一行
+    //
+    // 例：Alloc 语句需要新变量：var l2: Any? = alloc({ Class0(null, null) })
+    //     Load 语句需要新变量：var l3: Any? = g2?.loadField(3)
+    //     Call 语句需要新变量：var l4: Any? = call(localsCount, ...)
+    // ============================================================
+    private fun OutputFileBuilder.lineWithNewLocal(block: LineBuilder.() -> Unit) = lineEnd {
+        scopeResolver.allocateLocal { name ->        // 分配一个新 local（如 l2）
+            append("var $name: Any? = ")             // 输出：var l2: Any? =
+            block()                                  // 等号右边的表达式由 block 生成
+        }
+    }
+
+    // ============================================================
+    // translateBody：逐条翻译 body 中的每一个语句
+    // 根据语句类型分发到对应的翻译方法
+    // ============================================================
+    fun translateBody(body: Body) {
+        body.statements.forEach {
+            when (it) {
+                is BodyStatement.Alloc -> translateAllocStatement(it)
+                is BodyStatement.Load -> translateLoadStatement(it)
+                is BodyStatement.Store -> translateStoreStatement(it)
+                is BodyStatement.Call -> translateCallStatement(it)
+                is BodyStatement.SpawnThread -> translateSpawnThreadStatement(it)
+            }
+        }
+    }
+
+    // ============================================================
+    // translateFunctionBody：先翻译所有语句，最后加 return
+    // ============================================================
+    fun translateFunctionBody(body: BodyWithReturn) {
+        translateBody(body.body)
+        translateReturnStatement(body.returnExpression)
+    }
+
+
+    // ============================================================
+    // ★ 语句1：translateAllocStatement — "创建对象"
+    //
+    // 【DSL 输入】
+    //   BodyStatement.Alloc(classId=0, args=[LoadExpression1, LoadExpression2])
+    //
+    // 【含义】
+    //   "创建一个 classId=0 对应的类的对象，构造函数参数是 args"
+    //
+    // 【生成代码】
+    //   var l2: Any? = alloc({ Class0(null, arg2) })
+    //
+    // 解释：
+    //   - l2 是新分配的局部变量
+    //   - alloc({ ... }) 是内存保护包装，压力大时返回 null
+    //   - Class0 是 classId=0 映射到的类名
+    //   - 参数通过 resolveClass 后按字段数补齐，不够的用 null
+    //
+    // 【参数是怎么补齐的？】
+    // DSL 里 args 可能有 1 个，但类有 3 个字段：
+    //   args[0] → 正常翻译
+    //   args[1] → 不存在 → getOrNull(1) 返回 null → LoadExpression.Default → "null"
+    //   args[2] → 同理 → "null"
+    // ============================================================
+    private fun translateAllocStatement(statement: BodyStatement.Alloc) {
+        contents.lineWithNewLocal {
+            expressionContext {
+                translateConstructorCallExpression(statement.classId, statement.args)
+            }
+        }
+    }
+
+
+    // ============================================================
+    // ★ 语句2：translateLoadStatement — "读取一个值并存到新变量"
+    //
+    // 【DSL 输入】
+    //   BodyStatement.Load(LoadExpression.Global(0, Path([1, 3])))
+    //
+    // 【含义】
+    //   "把全局变量(0)的第 1 个字段的第 3 个字段的值读出来，存到一个新局部变量"
+    //
+    // 【生成代码】
+    //   var l3: Any? = g2?.loadField(1)?.loadField(3)
+    //
+    // 解释：
+    //   - l3 是新分配的局部变量
+    //   - g2 是 Global(0) 映射到的名字
+    //   - loadField(1).loadField(3) 是字段链式访问
+    //   - ?. 是安全调用：任意环节为 null，整个表达式为 null
+    // ============================================================
+    private fun translateLoadStatement(statement: BodyStatement.Load) {
+        contents.lineWithNewLocal {
+            expressionContext {
+                translateLoadExpression(statement.from)
+            }
+        }
+    }
+
+
+    // ============================================================
+    // ★ 语句3：translateStoreStatement — "把值写入某个位置"
+    //
+    // 这是最复杂的语句，因为它有两种情况：
+    //
+    // 【情况 A：直接赋值】path 为空 → 改写整个变量
+    //   DSL：Store(Global(0, Path([])), Local(0, Path([])))
+    //   ↓
+    //   Kotlin：g2 = l0                        ← 简单赋值
+    //
+    // 【情况 B：字段赋值】path 非空 → 改写某个字段
+    //   DSL：Store(Local(1, Path([0])), Global(0, Path([1])))
+    //   ↓
+    //   Kotlin：l1?.storeField(0, g2?.loadField(1))   ← 通过 storeField 写入
+    //
+    // 判断逻辑在 translateStoreStatementWithPath 里：
+    //   path.accessors 拆成两部分：
+    //     - 前面部分 → loadAccessors：通过 loadField 一路访问到倒数第二层
+    //     - 最后一层 → storeAccessor：作为 storeField 的参数
+    //     如果 path 为空 → storeAccessor = null → 走直接赋值
+    //     如果 path 非空 → storeAccessor = 某个整数 → 走 storeField
+    //
+    // 【onlyMutable 是什么？】
+    // 只有当 path 为空时才需要被赋值的变量是 mutable 的。
+    // path 非空时，变量本身不需要 mutable——我们只是读它的引用然后修改其字段。
+    // ============================================================
+    private fun translateStoreStatement(statement: BodyStatement.Store) {
+        when (statement.to) {
+            is StoreExpression.Global -> {
+                // 目标是全局变量
+                val definition = scopeResolver.resolveGlobal(statement.to.globalId) ?: return
+                translateStoreStatementWithPath(
+                    scopeResolver.computeName(definition),   // 名字如 "g2"
+                    statement.to.path,
+                    statement.from
+                )
+            }
+            is StoreExpression.Local -> {
+                // 目标是局部变量
+                // onlyMutable = path.accessors.isEmpty()
+                //   path 为空，要改写变量本身 → 必须是 mutable
+                //   path 非空，只改字段 → 不需要 mutable
+                val definition =
+                    scopeResolver.resolveLocal(statement.to.localId, onlyMutable = statement.to.path.accessors.isEmpty()) ?: return
+                translateStoreStatementWithPath(
+                    scopeResolver.computeName(definition),   // 名字如 "l1"
+                    statement.to.path,
+                    statement.from
+                )
+            }
+        }
+    }
+
+    // —— 实际的 store 代码生成 ——
+    private fun translateStoreStatementWithPath(name: String, path: Path, from: LoadExpression) {
+        // 拆解 path：
+        //   path = [0, 1, 3]
+        //   → loadAccessors = [0, 1]   (dropLast(1))
+        //   → storeAccessor   = 3       (lastOrNull())
+        val loadAccessors = path.accessors.dropLast(1)
+        val storeAccessor = path.accessors.lastOrNull()
+
+        if (storeAccessor != null) {
+            // ——— path 非空：通过 storeField 写入 ———
+            // 生成：name?.loadField(0)?.loadField(1)?.storeField(3, value)
+            contents.lineEnd {
+                expressionContext {
+                    functionCall {
+                        name {
+                            // 先链式 load 到倒数第二层
+                            chainLoad(name, loadAccessors)
+                            // 最后一层用 storeField
+                            append("?.storeField")
+                        }
+                        arg(storeAccessor.asString)     // 字段索引
+                        arg {
+                            translateLoadExpression(from) // 要写入的值
+                        }
+                    }
+                }
+            }
+        } else {
+            // ——— path 为空：直接赋值 ———
+            // 生成：name = value
+            check(loadAccessors.isEmpty())
+            contents.lineEnd {
+                append(name)
+                append(" = ")
+                expressionContext {
+                    translateLoadExpression(from)
+                }
+            }
+        }
+    }
+
+
+    // ============================================================
+    // ★ 语句4：translateCallStatement — "调用函数"
+    //
+    // 【DSL 输入】
+    //   BodyStatement.Call(functionId=0, args=[LoadExpression1])
+    //
+    // 【含义】
+    //   "调用 functionId=0 对应的函数，传入 args，把返回值存到新局部变量"
+    //
+    // 【生成代码】
+    //   var l4: Any? = call(localsCount, 2, { fun4(it, arg1) })
+    //
+    // 解释：
+    //   - call() 包装所有函数调用，做两件事：
+    //     ① 检查超时（如果 terminationRequest 为 true，立即 return null）
+    //     ② 检查栈深度（如果嵌套太深，立即 return null）
+    //   - localsCount：当前的栈深度
+    //   - 2：被调函数会产生多少新 local（提前预估，防止溢出）
+    //   - { fun4(it, arg1) }：lambda，it 是新的 localsCount
+    //
+    // 如果被调函数不存在（所有函数都被过滤掉了），翻译为 null
+    // ============================================================
+    private fun translateCallStatement(statement: BodyStatement.Call) {
+        contents.lineWithNewLocal {
+            expressionContext {
+                translateFunctionCallExpression(statement.functionId, statement.args)
+            }
+        }
+    }
+
+
+    // ============================================================
+    // ★ 语句5：translateSpawnThreadStatement — "开新线程执行函数"
+    //
+    // 【DSL 输入】
+    //   BodyStatement.SpawnThread(functionId=2, args=[...])
+    //
+    // 【含义】
+    //   "新开一个线程，在新线程里执行 functionId=2 对应的函数"
+    //
+    // 【生成代码】
+    //   spawnThread {
+    //       val localsCount = 0            ← 新线程从栈深度 0 开始
+    //       call(localsCount, N, { funX(it, args...) })
+    //   }
+    //
+    // spawnThread() 内部会：
+    //   1. 调用 tryRegisterThread() → 检查是否超过全局线程数上限
+    //   2. 创建新的 Worker（Kotlin/Native 的线程抽象）
+    //   3. 执行 block
+    //   4. 调用 unregisterThread() → 归还线程配额
+    // ============================================================
+    private fun translateSpawnThreadStatement(statement: BodyStatement.SpawnThread) {
+        contents.line("spawnThread")
+        contents.braces {
+            contents.lineEnd("val localsCount = 0")       // 新线程从 0 开始
+            contents.lineEnd {
+                expressionContext {
+                    translateFunctionCallExpression(statement.functionId, statement.args)
+                }
+            }
+        }
+    }
+
+
+    // ============================================================
+    // translateReturnStatement：翻译 return 语句
+    //
+    // 例：return l0?.loadField(1)?.loadField(3)
+    // 或：return null  （如果 DSL 里是 LoadExpression.Default）
+    // ============================================================
+    private fun translateReturnStatement(arg: LoadExpression) {
+        contents.lineEnd {
+            append("return ")
+            expressionContext {
+                translateLoadExpression(arg)
+            }
+        }
+    }
+
+
+    // ============================================================
+    // expressionContext：切换到"表达式翻译模式"
+    //
+    // 在表达式模式下，可以用 translateLoadExpression / translateConstructorCallExpression
+    // 这些函数在 LineBuilder 上输出表达式片段。
+    // ============================================================
+    inline fun <R> LineBuilder.expressionContext(block: KotlinExpressionTranslationContext.() -> R): R =
+        KotlinExpressionTranslationContext(
+            scopeResolver,
+            this,
+        ).run(block)
+}
+
+
+// ╔══════════════════════════════════════════════════════════════╗
+// ║  ★★★  表 达 式 翻 译 器  ★★★                              ║
+// ╚══════════════════════════════════════════════════════════════╝
+//
+// 最底层的翻译器，负责翻译"表达式"——也就是产生一个值的代码片段。
+// 它不输出完整的一行，而是嵌入到上一级语句中作为子表达式。
+//
+// 三种核心表达式：
+//   1. LoadExpression      → 读取值：变量名 + 链式字段访问
+//   2. ConstructorCall     → 构造对象：alloc({ ClassName(args) })
+//   3. FunctionCall        → 调用函数：call(localsCount, N, { funName(it, args) })
+//
+private class KotlinExpressionTranslationContext(
+    private val scopeResolver: LocalScopeResolver,
+    private val contents: LineBuilder,     // 注意这里用的是 LineBuilder（一行内），不是 OutputFileBuilder
+) {
+
+    // ============================================================
+    // translateLoadExpression：把 DSL 的"加载表达式"变成 Kotlin 代码
+    //
+    // 三种情况：
+    //
+    // ① Default → "null"
+    //   什么都不加载，直接输出 null
+    //
+    // ② Global(id, path) → 查全局变量 + 链式字段访问
+    //   例：Global(0, Path([1, 3]))
+    //   → resolveGlobal(0) 找到 g2
+    //   → chainLoad("g2", [1, 3])
+    //   → 输出 "g2?.loadField(1)?.loadField(3)"
+    //
+    // ③ Local(id, path) → 查局部变量 + 链式字段访问
+    //   例：Local(1, Path([]))
+    //   → resolveLocal(1) 找到 l1
+    //   → chainLoad("l1", [])
+    //   → 输出 "l1"
+    //
+    // 查不到时 → 输出 "null"（安全降级）
+    // ============================================================
+    fun translateLoadExpression(expression: LoadExpression) {
+        when (expression) {
+            is LoadExpression.Default ->
+                // ★ Default：输出 null
+                contents.append("null")
+
+            is LoadExpression.Global -> {
+                val definition = scopeResolver.resolveGlobal(expression.globalId)
+                if (definition == null) {
+                    contents.append("null")      // 找不到 → 返回 null
+                } else {
+                    // chainLoad 生成：name?.loadField(x)?.loadField(y)...
+                    contents.chainLoad(scopeResolver.computeName(definition), expression.path.accessors)
+                }
+            }
+
+            is LoadExpression.Local -> {
+                val definition = scopeResolver.resolveLocal(expression.localId)
+                if (definition == null) {
+                    contents.append("null")      // 找不到 → 返回 null
+                } else {
+                    contents.chainLoad(scopeResolver.computeName(definition), expression.path.accessors)
+                }
+            }
+        }
+    }
+
+
+    // ============================================================
+    // translateConstructorCallExpression：翻译对象构造表达式
+    //
+    // 【DSL 输入】
+    //   要构造 classId=0 的类，参数是 [expr1, expr2]
+    //
+    // 【生成代码】
+    //   alloc({ Class0(arg1, arg2) })
+    //
+    // 拆解：
+    //   alloc(...)         → 内存保护包装
+    //     {                → alloc 的参数是一个 lambda
+    //       Class0(...)    → 类名 = resolveClass(classId) → 取模映射
+    //         arg1         → translateLoadExpression(expr1)
+    //         arg2         → 如果没有足够的 args，用 Default → "null"
+    //     }
+    //
+    // 如果类不存在（被过滤掉了）→ 直接输出 null
+    // ============================================================
+    fun translateConstructorCallExpression(classId: EntityId, args: List<LoadExpression>) {
+        // 先查类是否存在
+        val clazz = scopeResolver.resolveClass(classId)
+        if (clazz == null) {
+            // 类不存在 → 不创建任何东西，返回 null
+            translateLoadExpression(LoadExpression.Default)
+            return
+        }
+
+        // 生成：alloc({ ClassN(field1, field2, ...) })
+        contents.functionCall {
+            name("alloc")
+
+            // alloc 的参数是 lambda：{ ClassN(...) }
+            arg {
+                append("{ ")
+
+                // 构造函数调用：ClassN(f0, f1, ...)
+                contents.functionCall {
+                    name(scopeResolver.computeName(clazz))   // 类名，如 "Class0"
+
+                    // 遍历类的每个字段，生成对应的构造函数参数
+                    clazz.fields.forEachIndexed { index, _ ->
+                        arg {
+                            // 从 DSL 的 args 里取参数，不够的用 Default（→ null）
+                            translateLoadExpression(args.getOrNull(index) ?: LoadExpression.Default)
+                        }
+                    }
+                }
+                append(" }")
+            }
+        }
+    }
+
+
+    // ============================================================
+    // translateFunctionCallExpressionImpl：生成带 call() 包装的函数调用
+    //
+    // ★ 这是所有函数调用的最终生成方法 ★
+    //
+    // 【生成代码模式】
+    //   call(localsCount, 2, { fun4(it, arg1, arg2) })
+    //   │    │            │  └─────────────────────┘
+    //   │    │            │            lambda：实际调用
+    //   │    │            └── 被调函数的预估栈增量
+    //   │    └── 当前栈深度（变量名，不是字面值）
+    //   └── 栈保护包装函数
+    //
+    // 【call() 是干嘛的？】
+    // call() 在 preamble 中定义，做两件事：
+    //   1. 如果 terminationRequest = true → 立即 return null（超时保护）
+    //   2. 如果 localsCount + blockLocalsCount > 200 → 立即 return null（防栈溢出）
+    //   3. 正常 → 执行 block(nextLocalsCount)，nextLocalsCount = 累计栈深度
+    //
+    // 【functionLocalsCount 怎么算的？】
+    //   = 函数参数数 + 函数体内每条 Alloc/Load/Call 语句各算 1
+    //   这是"最大可能"的局部变量数，保守估计，实际可能更少
+    // ============================================================
+    fun translateFunctionCallExpressionImpl(
+        functionName: String,
+        functionLocalsCount: Int,
+        args: List<LoadExpression>
+    ) {
+        contents.functionCall {
+            name("call")
+            arg("localsCount")                            // 当前栈深度（变量）
+            arg(functionLocalsCount.toString())            // 预估栈增量（字面值）
+
+            // 第三个参数：lambda block
+            arg {
+                append("{ ")
+                append(functionName)                       // 被调函数名
+
+                // 函数调用的参数：(it, 实际参数...)
+                parens {
+                    arg("it")                              // lambda 参数 = 新的 localsCount
+                    args.forEach {
+                        arg {
+                            translateLoadExpression(it)    // 翻译每个实际参数
+                        }
+                    }
+                }
+                append(" }")
+            }
+        }
+    }
+
+
+    // ============================================================
+    // translateFunctionCallExpression：解析 functionId → 函数名，然后生成调用
+    //
+    // 步骤：
+    //   ① resolveFunction(functionId)：在所有 Function 中取模查找
+    //      例：functionId=7，4 个函数 → 7%4=3 → fun7
+    //   ② 补齐参数：如果 DSL 给的 args 不够，用 Default（→ null）补齐
+    //   ③ 调用 translateFunctionCallExpressionImpl 生成代码
+    //
+    // 如果函数不存在 → 输出 null
+    // ============================================================
+    fun translateFunctionCallExpression(functionId: EntityId, args: List<LoadExpression>) {
+        // 在所有 Function 中取模查找
+        val function = scopeResolver.resolveFunction(functionId)
+        if (function == null) {
+            // 没找到 → 返回 null
+            translateLoadExpression(LoadExpression.Default)
+            return
+        }
+        // 生成调用代码
+        translateFunctionCallExpressionImpl(
+            scopeResolver.computeName(function),            // 函数名，如 "fun4"
+            function.estimateLocalsCount(),                 // 这个函数会产生多少新 local
+            // 补齐参数：参数不够就用 Default 补齐
+            function.parameters.mapIndexed { index, _ ->
+                args.getOrNull(index) ?: LoadExpression.Default
+            },
+        )
+    }
+}
+
+
+// ╔══════════════════════════════════════════════════════════════╗
+// ║  ★★  辅 助 函 数：chainLoad ★★                             ║
+// ╚══════════════════════════════════════════════════════════════╝
+//
+// chainLoad 生成"链式字段访问"表达式。
+// 这是 DSL 的核心魔法——用整数数组表示对对象的深层字段访问。
+//
+// 【工作原理】
+//   输入：name = "l0", accessors = [5, 3]
+//   输出："l0?.loadField(5)?.loadField(3)"
+//
+//   每一步 append("?.loadField(N)")，N 是 DSL 里的字段索引。
+//   运行时会用 N % 实际字段数来映射到具体字段。
+//
+//   输入：name = "g2", accessors = []  （空路径）
+//   输出："g2"
+//
+//   空路径就是直接引用变量本身，不访问任何字段。
+//
+// 【?. 是什么意思？】
+// Kotlin 的安全调用操作符。如果左边是 null，整个表达式返回 null。
+// Kotlin：obj?.loadField(5)  →  obj 为 null → null
+// 仓颉：对应的语法是 ?. 或者 ?? 取决于你的设计。
+//
+private fun LineBuilder.chainLoad(name: String, accessors: List<EntityId>) {
+    append(name)                      // 先输出名字
+    accessors.forEach {               // 对路径中的每一步
+        append("?.loadField(${it.asString})")   // 追加 ?.loadField(N)
+    }
+    // 如 accessors = [5, 3] → name?.loadField(5)?.loadField(3)
+}

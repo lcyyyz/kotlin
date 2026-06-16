@@ -12,13 +12,14 @@ class KotlinOutput(
     val filename: String,
     val contents: String,
     val args: List<String>,
-    val frameworkName: String,
 )
 
 class KotlinConfig(
-    val cinteropModuleName: String,
     val moduleName: String,
     val maximumStackDepth: Int,
+    val mainLoopRepeatCount: Int,
+    val maxThreadCount: Int,
+    val softTimeout: Duration,
 )
 
 fun Program.produceKotlin(config: KotlinConfig): KotlinOutput {
@@ -27,8 +28,7 @@ fun Program.produceKotlin(config: KotlinConfig): KotlinOutput {
     return KotlinOutput(
         filename = "${config.moduleName}.kt",
         contents = context.contents.toString(),
-        args = listOf("-Xstatic-framework", "-Xbinary=bundleId=${config.moduleName}", "-module-name", config.moduleName),
-        frameworkName = config.moduleName,
+        args = listOf("-module-name", config.moduleName),
     )
 }
 
@@ -42,14 +42,9 @@ private class KotlinTranslationContext(
             raw(
                 """
             |@file:OptIn(
-            |    kotlinx.cinterop.ExperimentalForeignApi::class,
             |    kotlin.native.runtime.NativeRuntimeApi::class,
             |    kotlin.experimental.ExperimentalNativeApi::class
             |)
-            |
-            |package ${config.moduleName}
-            |
-            |import ${config.cinteropModuleName}.*
             |import kotlin.native.concurrent.Worker
             |import kotlin.native.ref.WeakReference
             |
@@ -60,37 +55,19 @@ private class KotlinTranslationContext(
             |
             |private fun Any.loadField(index: Int) = when (this) {
             |    is KotlinIndexAccess -> loadKotlinField(index)
-            |    is ObjCIndexAccessProtocol -> loadObjCField(index)
             |    else -> error("Invalid loadField call " + this)
             |}
             |
             |private fun Any.storeField(index: Int, value: Any?) = when (this) {
             |    is KotlinIndexAccess -> storeKotlinField(index, value)
-            |    is ObjCIndexAccessProtocol -> storeObjCField(index, value)
             |    else -> error("Invalid storeField call " + this)
             |}
             |
-            |object WorkerTerminationProcessor {
-            |    private val processor = Worker.start()
-            |
-            |    fun terminateCurrent() {
-            |        val future = Worker.current.requestTermination()
-            |        processor.executeAfter(0L) { future.result }
-            |    }
-            |}
-            |
             |private fun spawnThread(block: () -> Unit) {
-            |   if (!tryRegisterThread())
-            |       return
-            |   Worker.start().executeAfter(0L) {
-            |       block()
-            |       WorkerTerminationProcessor.terminateCurrent()
-            |       unregisterThread()
-            |   }
+            |   Worker.start().executeAfter(0L) { block() }
             |}
             |
             |private inline fun call(localsCount: Int, blockLocalsCount: Int, block: (Int) -> Any?): Any? {
-            |    if (terminationRequest) return null
             |    val nextLocalsCount = localsCount + blockLocalsCount
             |    if (nextLocalsCount > ${config.maximumStackDepth}) {
             |        return null
@@ -98,22 +75,12 @@ private class KotlinTranslationContext(
             |    return block(nextLocalsCount)
             |}
             |
-            |var allocBlocker: Boolean = false
-            |var terminationRequest: Boolean = false
-            |
-            |fun performGC() { kotlin.native.runtime.GC.collect() }
-            |
-            |private inline fun alloc(block: () -> Any?): Any? {
-            |    if (!allocBlocker || !updateAllocBlocker()) return block()
-            |    return null
-            |}
-            |
             |
             """.trimMargin()
             )
         }
 
-        program.definitions.filter { it.targetLanguage is TargetLanguage.Kotlin }.forEach {
+        program.definitions.forEach {
             when (it) {
                 is Definition.Function -> translateFunctionDefinition(it)
                 is Definition.Global -> translateGlobalDefinition(it)
@@ -121,6 +88,7 @@ private class KotlinTranslationContext(
             }
         }
         translateMainFunction(program.mainBody)
+        translateMainEntryPoint()
     }
 
     private fun translateField(field: Field, name: String, init: String, isPrivate: Boolean) {
@@ -248,9 +216,20 @@ private class KotlinTranslationContext(
         }
     }
 
+    private fun translateMainEntryPoint() {
+        contents.lineEnd()
+        contents.line("fun main()")
+        contents.braces {
+            contents.line("for (i in 0 until ${config.mainLoopRepeatCount})")
+            contents.braces {
+                contents.lineEnd("mainBody()")
+            }
+        }
+    }
+
     private inline fun bodyContext(initialScope: List<Parameter>, block: KotlinBodyTranslationContext.() -> Unit) =
         KotlinBodyTranslationContext(
-            LocalScopeResolver(scopeResolver, TargetLanguage.Kotlin, initialScope),
+            LocalScopeResolver(scopeResolver, initialScope),
             contents,
         ).run(block)
 }
@@ -372,7 +351,7 @@ private class KotlinBodyTranslationContext(
         }
     }
 
-    inline fun <R> LineBuilder.expressionContext(block: KotlinExpressionTranslationContext.() -> R): R =
+    fun <R> LineBuilder.expressionContext(block: KotlinExpressionTranslationContext.() -> R): R =
         KotlinExpressionTranslationContext(
             scopeResolver,
             this,
@@ -412,18 +391,11 @@ private class KotlinExpressionTranslationContext(
             return
         }
         contents.functionCall {
-            name("alloc")
-            arg {
-                append("{ ")
-                contents.functionCall {
-                    name(scopeResolver.computeName(clazz))
-                    clazz.fields.forEachIndexed { index, _ ->
-                        arg {
-                            translateLoadExpression(args.getOrNull(index) ?: LoadExpression.Default)
-                        }
-                    }
+            name(scopeResolver.computeName(clazz))
+            clazz.fields.forEachIndexed { index, _ ->
+                arg {
+                    translateLoadExpression(args.getOrNull(index) ?: LoadExpression.Default)
                 }
-                append(" }")
             }
         }
     }

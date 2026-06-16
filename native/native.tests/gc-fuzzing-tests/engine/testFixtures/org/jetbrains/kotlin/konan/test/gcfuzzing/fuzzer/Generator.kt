@@ -27,8 +27,7 @@ private class Generator(seed: Int = 0, val distributions: Distributions = Distri
     class Distributions {
         val numDefinitions = Distribution.uniformalBetween(0, 100)
         val language = Distribution.uniform(
-            TargetLanguage.Kotlin,
-            TargetLanguage.ObjC
+            TargetLanguage.Kotlin
         )
         val definition = Distribution.uniform<DefinitionKind>()
         val numFields = CumulativeFun.uniform(

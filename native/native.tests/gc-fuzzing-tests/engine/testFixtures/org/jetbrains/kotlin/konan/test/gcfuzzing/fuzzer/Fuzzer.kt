@@ -20,18 +20,16 @@ fun buildProgram(programId: ProgramId): Program = when (programId) {
 
 fun AbstractNativeSimpleTest.execute(id: ProgramId) {
     val name = id.toString()
-    val dslGeneratedDir = resolveDslDir(name)
     val output = buildProgram(id).translate(
         Config(
             maximumStackDepth = Config.DEFAULT.maximumStackDepth,
             mainLoopRepeatCount = Config.DEFAULT.mainLoopRepeatCount,
             maxThreadCount = Config.DEFAULT.maxThreadCount,
-            memoryPressureHazardZoneBytes = Config.DEFAULT.memoryPressureHazardZoneBytes,
-            memoryPressureCheckInterval = Config.DEFAULT.memoryPressureCheckInterval,
             softTimeout = System.getProperty("gcfuzzing.softTimeout")?.let { Duration.parse(it) } ?: Config.DEFAULT.softTimeout,
         )
     )
-    output.save(dslGeneratedDir)
+    val testBuildDir = resolveTestBuildDir(name)
+    output.save(testBuildDir)
     runDSL(
         name,
         output,

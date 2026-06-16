@@ -8,13 +8,11 @@ package org.jetbrains.kotlin.konan.test.gcfuzzing.translation
 import org.jetbrains.kotlin.konan.test.gcfuzzing.dsl.Definition
 import org.jetbrains.kotlin.konan.test.gcfuzzing.dsl.EntityId
 import org.jetbrains.kotlin.konan.test.gcfuzzing.dsl.Parameter
-import org.jetbrains.kotlin.konan.test.gcfuzzing.dsl.TargetLanguage
 
 class DefinitionLocal(val id: EntityId, val mutable: Boolean)
 
 class LocalScopeResolver(
     private val globalScopeResolver: GlobalScopeResolver,
-    private val scopeLanguage: TargetLanguage,
     initialScope: List<Parameter>,
 ) {
     private val locals = mutableListOf<DefinitionLocal>().apply {
@@ -29,11 +27,10 @@ class LocalScopeResolver(
     fun computeName(definition: DefinitionLocal): String = "l${definition.id}"
 
     fun isExported(definition: Definition): Boolean = globalScopeResolver.isExported(definition)
-    fun isAvailable(definition: Definition): Boolean = globalScopeResolver.isAvailable(definition, scopeLanguage)
 
-    fun resolveFunction(id: EntityId): Definition.Function? = globalScopeResolver.resolveFunction(id, scopeLanguage)
-    fun resolveClass(id: EntityId): Definition.Class? = globalScopeResolver.resolveClass(id, scopeLanguage)
-    fun resolveGlobal(id: EntityId): Definition.Global? = globalScopeResolver.resolveGlobal(id, scopeLanguage)
+    fun resolveFunction(id: EntityId): Definition.Function? = globalScopeResolver.resolveFunction(id)
+    fun resolveClass(id: EntityId): Definition.Class? = globalScopeResolver.resolveClass(id)
+    fun resolveGlobal(id: EntityId): Definition.Global? = globalScopeResolver.resolveGlobal(id)
     fun resolveLocal(id: EntityId, onlyMutable: Boolean = false): DefinitionLocal? =
         locals.filter { if (onlyMutable) it.mutable else true }.findEntity(id)
 

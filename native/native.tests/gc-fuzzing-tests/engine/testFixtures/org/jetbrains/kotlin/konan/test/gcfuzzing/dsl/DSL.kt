@@ -34,7 +34,6 @@ sealed interface Definition {
 
 sealed interface TargetLanguage {
     object Kotlin : TargetLanguage
-    object ObjC : TargetLanguage
 }
 
 sealed interface Field {

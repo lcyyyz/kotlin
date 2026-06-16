@@ -7,12 +7,11 @@ package org.jetbrains.kotlin.konan.test.gcfuzzing
 
 import org.jetbrains.kotlin.codegen.forTestCompile.ForTestCompileRuntime
 import org.jetbrains.kotlin.konan.test.blackbox.AbstractNativeSimpleTest
-import org.jetbrains.kotlin.konan.test.blackbox.support.ClassLevelProperty
 import org.jetbrains.kotlin.konan.test.blackbox.support.EnforcedProperty
+import org.jetbrains.kotlin.konan.test.blackbox.support.ClassLevelProperty
 import org.jetbrains.kotlin.konan.test.blackbox.support.settings.Timeouts
 import org.jetbrains.kotlin.konan.test.gcfuzzing.dsl.*
 import org.jetbrains.kotlin.konan.test.gcfuzzing.execution.*
-import org.jetbrains.kotlin.modules.TargetId
 import org.jetbrains.kotlin.test.services.JUnit5Assertions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInfo
@@ -22,16 +21,13 @@ private fun assertFilesEqual(expected: java.io.File, actual: java.io.File) {
         expected, if (actual.isFile) actual.readText() else "", sanitizer = { it })
 }
 
-private fun assertDirectoriesEqual(expected: java.io.File, actual: java.io.File) {
-    val expectedListing = expected.list().orEmpty().toSet()
-    val actualListing = actual.list().orEmpty().toSet()
-    (actualListing + expectedListing).forEach { path ->
-        val expectedFile = java.io.File(expected, path)
-        val actualFile = java.io.File(actual, path)
-        when {
-            expectedFile.isDirectory -> assertDirectoriesEqual(expectedFile, actualFile)
-            else -> assertFilesEqual(expectedFile, actualFile)
-        }
+private fun assertKotlinFilesEqual(expectedDir: java.io.File, actualDir: java.io.File) {
+    val expectedFiles = expectedDir.list()?.filter { it.endsWith(".kt") }?.toSet().orEmpty()
+    val actualFiles = actualDir.list()?.filter { it.endsWith(".kt") }?.toSet().orEmpty()
+    (expectedFiles + actualFiles).forEach { filename ->
+        val expectedFile = java.io.File(expectedDir, filename)
+        val actualFile = java.io.File(actualDir, filename)
+        assertFilesEqual(expectedFile, actualFile)
     }
 }
 
@@ -43,10 +39,10 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
 
     private fun runTest(name: String, program: Program) {
         val output = program.translate()
-        val dslGeneratedDir = resolveDslDir(name)
-        output.save(dslGeneratedDir)
+        val testBuildDir = resolveTestBuildDir(name)
+        output.save(testBuildDir)
         val goldenDataDir = testDataDir.resolve(name)
-        assertDirectoriesEqual(goldenDataDir, dslGeneratedDir)
+        assertKotlinFilesEqual(goldenDataDir, testBuildDir)
         runDSL(name, output, testRunSettings.get<Timeouts>().executionTimeout)
     }
 
@@ -145,29 +141,17 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                     TargetLanguage.Kotlin,
                     listOf(Field.StrongRef, Field.StrongRef),
                 ),
-                Definition.Class(
-                    TargetLanguage.ObjC,
-                    listOf(Field.StrongRef, Field.StrongRef),
-                ),
                 Definition.Global(
                     TargetLanguage.Kotlin,
-                    Field.StrongRef,
-                ),
-                Definition.Global(
-                    TargetLanguage.ObjC,
                     Field.StrongRef,
                 ),
                 Definition.Function(
                     TargetLanguage.Kotlin, parameters = listOf(Parameter, Parameter), body = body
                 ),
-                Definition.Function(
-                    TargetLanguage.ObjC, parameters = listOf(Parameter, Parameter), body = body
-                ),
             ),
             mainBody = Body(
                 listOf(
                     BodyStatement.Call(0, emptyList()),
-                    BodyStatement.Call(1, emptyList()),
                 )
             ),
         )
@@ -204,18 +188,10 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                 ), Definition.Global(
                     TargetLanguage.Kotlin,
                     Field.StrongRef,
-                ), Definition.Global(
-                    TargetLanguage.ObjC,
-                    Field.StrongRef,
                 ), *bodies.flatMap { statements ->
                     listOf(
                         Definition.Function(
                             TargetLanguage.Kotlin, parameters = listOf(Parameter), body = BodyWithReturn(
-                                body = Body(statements), returnExpression = LoadExpression.Default
-                            )
-                        ),
-                        Definition.Function(
-                            TargetLanguage.ObjC, parameters = listOf(Parameter), body = BodyWithReturn(
                                 body = Body(statements), returnExpression = LoadExpression.Default
                             )
                         ),
@@ -225,7 +201,6 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
             mainBody = Body(
                 listOf(
                     BodyStatement.Call(0, emptyList()),
-                    BodyStatement.Call(1, emptyList()),
                 )
             ),
         )
@@ -236,11 +211,8 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
         val setFieldsBody = Body(
             listOf(
                 BodyStatement.Alloc(0, emptyList()),
-                BodyStatement.Alloc(1, emptyList()),
-                BodyStatement.Store(StoreExpression.Local(0, Path(listOf(0))), LoadExpression.Local(1, Path(listOf(1)))),
-                BodyStatement.Store(StoreExpression.Local(0, Path(listOf(1))), LoadExpression.Local(1, Path(listOf(0)))),
-                BodyStatement.Store(StoreExpression.Local(1, Path(listOf(0))), LoadExpression.Local(0, Path(listOf(1)))),
-                BodyStatement.Store(StoreExpression.Local(1, Path(listOf(1))), LoadExpression.Local(0, Path(listOf(0)))),
+                BodyStatement.Store(StoreExpression.Local(0, Path(listOf(0))), LoadExpression.Local(0, Path(listOf(1)))),
+                BodyStatement.Store(StoreExpression.Local(0, Path(listOf(1))), LoadExpression.Local(0, Path(listOf(0)))),
             )
         )
         Program(
@@ -249,22 +221,14 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                     TargetLanguage.Kotlin,
                     listOf(Field.StrongRef, Field.StrongRef),
                 ),
-                Definition.Class(
-                    TargetLanguage.ObjC,
-                    listOf(Field.StrongRef, Field.StrongRef),
-                ),
                 Definition.Function(
                     TargetLanguage.Kotlin,
                     emptyList(),
                     body = BodyWithReturn(body = setFieldsBody, returnExpression = LoadExpression.Default)
                 ),
-                Definition.Function(
-                    TargetLanguage.ObjC, emptyList(), body = BodyWithReturn(body = setFieldsBody, returnExpression = LoadExpression.Default)
-                ),
             ), mainBody = Body(
                 listOf(
                     BodyStatement.Call(0, listOf(LoadExpression.Default, LoadExpression.Default)),
-                    BodyStatement.Call(1, listOf(LoadExpression.Default, LoadExpression.Default))
                 )
             )
         )
@@ -277,7 +241,6 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                 BodyStatement.Alloc(
                     0, listOf(
                         LoadExpression.Global(0, Path(listOf())),
-                        LoadExpression.Global(1, Path(listOf())),
                     )
                 ),
                 BodyStatement.Store(
@@ -288,14 +251,6 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                     StoreExpression.Local(0, Path(listOf(1))),
                     LoadExpression.Local(0, Path(listOf(0)))
                 ),
-                BodyStatement.Store(
-                    StoreExpression.Local(1, Path(listOf(0))),
-                    LoadExpression.Local(1, Path(listOf(1)))
-                ),
-                BodyStatement.Store(
-                    StoreExpression.Local(1, Path(listOf(1))),
-                    LoadExpression.Local(1, Path(listOf(0)))
-                ),
             )
         )
         Program(
@@ -304,25 +259,12 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                     TargetLanguage.Kotlin,
                     Field.WeakRef,
                 ),
-                Definition.Global(
-                    TargetLanguage.ObjC,
-                    Field.WeakRef,
-                ),
                 Definition.Class(
                     TargetLanguage.Kotlin,
                     listOf(Field.StrongRef, Field.WeakRef),
                 ),
-                Definition.Class(
-                    TargetLanguage.ObjC,
-                    listOf(Field.StrongRef, Field.WeakRef),
-                ),
                 Definition.Function(
                     TargetLanguage.Kotlin,
-                    emptyList(),
-                    body = BodyWithReturn(body = testFunBody, returnExpression = LoadExpression.Default)
-                ),
-                Definition.Function(
-                    TargetLanguage.ObjC,
                     emptyList(),
                     body = BodyWithReturn(body = testFunBody, returnExpression = LoadExpression.Default)
                 ),
@@ -333,12 +275,7 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                         StoreExpression.Global(0, Path(emptyList())),
                         LoadExpression.Local(0, Path(emptyList()))
                     ),
-                    BodyStatement.Store(
-                        StoreExpression.Global(1, Path(emptyList())),
-                        LoadExpression.Local(0, Path(emptyList()))
-                    ),
                     BodyStatement.Call(0, listOf(LoadExpression.Default, LoadExpression.Default)),
-                    BodyStatement.Call(1, listOf(LoadExpression.Default, LoadExpression.Default))
                 )
             )
         )
@@ -352,16 +289,8 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                     TargetLanguage.Kotlin,
                     listOf(Field.StrongRef, Field.StrongRef),
                 ),
-                Definition.Class(
-                    TargetLanguage.ObjC,
-                    listOf(Field.StrongRef, Field.StrongRef),
-                ),
                 Definition.Global(
                     TargetLanguage.Kotlin,
-                    Field.StrongRef,
-                ),
-                Definition.Global(
-                    TargetLanguage.ObjC,
                     Field.StrongRef,
                 ),
                 Definition.Function(
@@ -376,24 +305,7 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                                     StoreExpression.Local(1, Path(listOf(0))),
                                     LoadExpression.Global(0, Path(listOf(1))),
                                 ),
-                                BodyStatement.SpawnThread(2, listOf(LoadExpression.Local(1, Path(listOf())))),
-                            )
-                        ), returnExpression = LoadExpression.Default
-                    )
-                ),
-                Definition.Function(
-                    TargetLanguage.ObjC, listOf(Parameter, Parameter), BodyWithReturn(
-                        body = Body(
-                            listOf(
-                                BodyStatement.Store(
-                                    StoreExpression.Global(0, Path(listOf())),
-                                    LoadExpression.Local(0, Path(listOf())),
-                                ),
-                                BodyStatement.Store(
-                                    StoreExpression.Local(1, Path(listOf(0))),
-                                    LoadExpression.Global(0, Path(listOf(1))),
-                                ),
-                                BodyStatement.SpawnThread(3, listOf(LoadExpression.Local(1, Path(listOf())))),
+                                BodyStatement.SpawnThread(1, listOf(LoadExpression.Local(1, Path(listOf())))),
                             )
                         ), returnExpression = LoadExpression.Default
                     )
@@ -403,33 +315,24 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
                         body = Body(
                             listOf(
                                 BodyStatement.Alloc(0, listOf()),
-                                BodyStatement.Alloc(1, listOf()),
-                                BodyStatement.Call(3, listOf(LoadExpression.Local(0, Path(listOf()))))
+                                BodyStatement.Call(0, listOf(LoadExpression.Local(0, Path(listOf()))))
                             )
-                        ), returnExpression = LoadExpression.Local(5, Path(listOf(1, 3, 4)))
-                    )
-                ),
-                Definition.Function(
-                    TargetLanguage.ObjC, listOf(Parameter), BodyWithReturn(
-                        body = Body(
-                            listOf(
-                                BodyStatement.Alloc(0, listOf()),
-                                BodyStatement.Alloc(1, listOf()),
-                                BodyStatement.Call(2, listOf(LoadExpression.Local(0, Path(listOf()))))
-                            )
-                        ), returnExpression = LoadExpression.Local(5, Path(listOf(1, 3, 4)))
+                        ), returnExpression = LoadExpression.Local(3, Path(listOf(1, 3, 4)))
                     )
                 ),
             ), mainBody = Body(
                 listOf(
-                    BodyStatement.Alloc(123, listOf()), BodyStatement.Load(
+                    BodyStatement.Alloc(123, listOf()),
+                    BodyStatement.Load(
                         LoadExpression.Local(0, Path(listOf())),
-                    ), BodyStatement.Call(
+                    ),
+                    BodyStatement.Call(
                         65, listOf(
                             LoadExpression.Local(0, Path(listOf())),
                             LoadExpression.Local(1, Path(listOf(67))),
                         )
-                    ), BodyStatement.Call(
+                    ),
+                    BodyStatement.Call(
                         6, listOf()
                     )
                 )
@@ -441,7 +344,7 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
     fun oom(testInfo: TestInfo) = runTest(testInfo) {
         val fieldsCount = 10
         val listsLengthCount = 100
-        fun defineNode(targetLanguage: TargetLanguage) = Definition.Class(targetLanguage, Array(fieldsCount) { Field.StrongRef }.toList())
+        fun defineNode() = Definition.Class(TargetLanguage.Kotlin, Array(fieldsCount) { Field.StrongRef }.toList())
         fun populateNode(classId: EntityId) = buildList {
             (0 until fieldsCount).forEach {
                 add(BodyStatement.Alloc(classId, emptyList()))
@@ -449,26 +352,22 @@ class GCFuzzingDSLTest : AbstractNativeSimpleTest() {
             }
         }
 
-        fun definePopulateNodeAndReturnNext(targetLanguage: TargetLanguage, classId: EntityId) = Definition.Function(
-            targetLanguage, parameters = listOf(
+        fun definePopulateNodeAndReturnNext(classId: EntityId) = Definition.Function(
+            TargetLanguage.Kotlin, parameters = listOf(
                 Parameter
             ), body = BodyWithReturn(Body(populateNode(classId)), returnExpression = LoadExpression.Local(0, Path(listOf(fieldsCount - 1))))
         )
 
         Program(
             definitions = listOf(
-                defineNode(TargetLanguage.Kotlin),
-                defineNode(TargetLanguage.ObjC),
-                definePopulateNodeAndReturnNext(TargetLanguage.Kotlin, 0),
-                definePopulateNodeAndReturnNext(TargetLanguage.ObjC, 1),
+                defineNode(),
+                definePopulateNodeAndReturnNext(0),
             ),
             mainBody = Body(
                 buildList {
                     add(BodyStatement.Alloc(0, emptyList()))
-                    add(BodyStatement.Alloc(1, emptyList()))
                     (0 until listsLengthCount).forEach {
                         add(BodyStatement.Call(0, listOf(LoadExpression.Local(2 * it, Path(emptyList())))))
-                        add(BodyStatement.Call(1, listOf(LoadExpression.Local(2 * it + 1, Path(emptyList())))))
                     }
                 }
             )

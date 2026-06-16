@@ -1,12 +1,7 @@
 @file:OptIn(
-    kotlinx.cinterop.ExperimentalForeignApi::class,
     kotlin.native.runtime.NativeRuntimeApi::class,
     kotlin.experimental.ExperimentalNativeApi::class
 )
-
-package ktlib
-
-import cinterop.*
 import kotlin.native.concurrent.Worker
 import kotlin.native.ref.WeakReference
 
@@ -17,52 +12,24 @@ interface KotlinIndexAccess {
 
 private fun Any.loadField(index: Int) = when (this) {
     is KotlinIndexAccess -> loadKotlinField(index)
-    is ObjCIndexAccessProtocol -> loadObjCField(index)
     else -> error("Invalid loadField call " + this)
 }
 
 private fun Any.storeField(index: Int, value: Any?) = when (this) {
     is KotlinIndexAccess -> storeKotlinField(index, value)
-    is ObjCIndexAccessProtocol -> storeObjCField(index, value)
     else -> error("Invalid storeField call " + this)
 }
 
-object WorkerTerminationProcessor {
-    private val processor = Worker.start()
-
-    fun terminateCurrent() {
-        val future = Worker.current.requestTermination()
-        processor.executeAfter(0L) { future.result }
-    }
-}
-
 private fun spawnThread(block: () -> Unit) {
-   if (!tryRegisterThread())
-       return
-   Worker.start().executeAfter(0L) {
-       block()
-       WorkerTerminationProcessor.terminateCurrent()
-       unregisterThread()
-   }
+   Worker.start().executeAfter(0L) { block() }
 }
 
 private inline fun call(localsCount: Int, blockLocalsCount: Int, block: (Int) -> Any?): Any? {
-    if (terminationRequest) return null
     val nextLocalsCount = localsCount + blockLocalsCount
     if (nextLocalsCount > 200) {
         return null
     }
     return block(nextLocalsCount)
-}
-
-var allocBlocker: Boolean = false
-var terminationRequest: Boolean = false
-
-fun performGC() { kotlin.native.runtime.GC.collect() }
-
-private inline fun alloc(block: () -> Any?): Any? {
-    if (!allocBlocker || !updateAllocBlocker()) return block()
-    return null
 }
 
 
@@ -76,4 +43,10 @@ private fun mainBodyImpl(localsCount: Int) {
 fun mainBody() {
     val localsCount = 0
     call(localsCount, 0, { mainBodyImpl(it) })
+}
+
+fun main() {
+    for (i in 0 until 100000) {
+        mainBody()
+    }
 }
