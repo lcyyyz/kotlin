@@ -44,23 +44,27 @@ private class CangjieTranslationContext(
             |import std.ref.*
             |
             |interface IndexAccess {
-            |    func loadField(index: Int64): ?Object
-            |    func storeField(index: Int64, value: ?Object): Unit
+            |    func indexLoad(index: Int64): ?Object
+            |    func indexStore(index: Int64, value: ?Object): Unit
             |}
             |
-            |extend Object {
-            |    public func loadField(index: Int64): ?Object {
-            |        match (this) {
-            |            case k: IndexAccess => k.loadField(index)
+            |func loadField(obj: ?Object, index: Int64): ?Object {
+            |    match (obj) {
+            |        case Some(o) => match (o) {
+            |            case k: IndexAccess => k.indexLoad(index)
             |            case _ => None
             |        }
+            |        case None => None
             |    }
+            |}
             |
-            |    public func storeField(index: Int64, value: ?Object): Unit {
-            |        match (this) {
-            |            case k: IndexAccess => k.storeField(index, value)
+            |func storeField(obj: ?Object, index: Int64, value: ?Object): Unit {
+            |    match (obj) {
+            |        case Some(o) => match (o) {
+            |            case k: IndexAccess => k.indexStore(index, value)
             |            case _ => ()
             |        }
+            |        case None => ()
             |    }
             |}
             |
@@ -99,7 +103,7 @@ private class CangjieTranslationContext(
             is Field.WeakRef -> {
                 contents.lineEnd {
                     if (isPrivate) append("private ")
-                    append("var _${name}: WeakRef<Object> = WeakRef<Object>($init, EAGER)")
+                    append("var _${name}: WeakRef<Object> = WeakRef<Object>(${init} ?? Object(), EAGER)")
                 }
                 contents.lineEnd {
                     if (isPrivate) append("private ")
@@ -132,20 +136,26 @@ private class CangjieTranslationContext(
                 contents.lineEnd("var $name: ?Object")
             }
             contents.lineEnd()
-            contents.line("public init(")
-            contents.indent {
-                definition.fields.forEachIndexed { index, _ ->
-                    contents.lineEnd("f${index}!: ?Object,")
+
+            // init with non-named parameters
+            if (definition.fields.isNotEmpty()) {
+                contents.line {
+                    append("public init(")
+                    definition.fields.forEachIndexed { index, _ ->
+                        append("f${index}: ?Object")
+                        if (index < definition.fields.size - 1) append(", ")
+                    }
+                    append(")")
+                }
+                contents.braces {
+                    definition.fields.forEachIndexed { index, _ ->
+                        contents.lineEnd("this.f${index} = f${index}")
+                    }
                 }
             }
-            contents.line(")")
-            contents.braces {
-                definition.fields.forEachIndexed { index, _ ->
-                    contents.lineEnd("this.f${index} = f${index}")
-                }
-            }
+
             contents.lineEnd()
-            contents.line("public func loadField(index: Int64): ?Object")
+            contents.line("public func indexLoad(index: Int64): ?Object")
             contents.braces {
                 if (definition.fields.isEmpty()) {
                     contents.lineEnd("return None")
@@ -160,7 +170,7 @@ private class CangjieTranslationContext(
                 }
             }
             contents.lineEnd()
-            contents.line("public func storeField(index: Int64, value: ?Object): Unit")
+            contents.line("public func indexStore(index: Int64, value: ?Object): Unit")
             contents.braces {
                 if (definition.fields.isNotEmpty()) {
                     contents.line("match (index % ${definition.fields.size})")
@@ -225,7 +235,7 @@ private class CangjieTranslationContext(
         contents.lineEnd()
         contents.line("main(): Int64")
         contents.braces {
-            contents.line("for (i in 0..${config.mainLoopRepeatCount})")
+            contents.line("for (_ in 0..${config.mainLoopRepeatCount})")
             contents.braces {
                 contents.lineEnd("mainBody()")
             }
@@ -246,7 +256,7 @@ private class CangjieBodyTranslationContext(
 ) {
     private fun OutputFileBuilder.lineWithNewLocal(block: LineBuilder.() -> Unit) = lineEnd {
         scopeResolver.allocateLocal { name ->
-            append("var $name: ?Object = ")
+            append("let $name: ?Object = ")
             block()
             append(";")
         }
@@ -306,9 +316,9 @@ private class CangjieBodyTranslationContext(
             contents.lineEnd {
                 expressionContext {
                     functionCall {
-                        name {
+                        name("storeField")
+                        arg {
                             chainLoad(name, loadAccessors)
-                            append("?.storeField")
                         }
                         arg(storeAccessor.asString)
                         arg {
@@ -382,7 +392,7 @@ private class CangjieExpressionTranslationContext(
                 if (definition == null) {
                     contents.append("None")
                 } else {
-                    contents.chainLoad(scopeResolver.computeName(definition), expression.path.accessors)
+                    chainLoad(scopeResolver.computeName(definition), expression.path.accessors)
                 }
             }
             is LoadExpression.Local -> {
@@ -390,7 +400,7 @@ private class CangjieExpressionTranslationContext(
                 if (definition == null) {
                     contents.append("None")
                 } else {
-                    contents.chainLoad(scopeResolver.computeName(definition), expression.path.accessors)
+                    chainLoad(scopeResolver.computeName(definition), expression.path.accessors)
                 }
             }
         }
@@ -449,11 +459,28 @@ private class CangjieExpressionTranslationContext(
             function.parameters.mapIndexed { index, _ -> args.getOrNull(index) ?: LoadExpression.Default },
         )
     }
+
+    fun chainLoad(name: String, accessors: List<EntityId>) {
+        // Generate nested loadField calls: loadField(loadField(name, 1), 3)
+        var current = name
+        accessors.forEachIndexed { index, _ ->
+            contents.append("loadField(")
+        }
+        contents.append(current)
+        accessors.forEach {
+            contents.append(", ${it.asString})")
+        }
+    }
 }
 
-private fun LineBuilder.chainLoad(name: String, accessors: List<EntityId>) {
-    append(name)
+private fun LineBuilder.chainLoadCj(name: String, accessors: List<EntityId>) {
+    // Generate nested loadField calls: loadField(loadField(name, 1), 3)
+    var current = name
+    accessors.forEachIndexed { index, _ ->
+        append("loadField(")
+    }
+    append(current)
     accessors.forEach {
-        append("?.loadField(${it.asString})")
+        append(", ${it.asString})")
     }
 }

@@ -1,23 +1,27 @@
 import std.ref.*
 
 interface IndexAccess {
-    func loadField(index: Int64): ?Object
-    func storeField(index: Int64, value: ?Object): Unit
+    func indexLoad(index: Int64): ?Object
+    func indexStore(index: Int64, value: ?Object): Unit
 }
 
-extend Object {
-    public func loadField(index: Int64): ?Object {
-        match (this) {
-            case k: IndexAccess => k.loadField(index)
+func loadField(obj: ?Object, index: Int64): ?Object {
+    match (obj) {
+        case Some(o) => match (o) {
+            case k: IndexAccess => k.indexLoad(index)
             case _ => None
         }
+        case None => None
     }
+}
 
-    public func storeField(index: Int64, value: ?Object): Unit {
-        match (this) {
-            case k: IndexAccess => k.storeField(index, value)
+func storeField(obj: ?Object, index: Int64, value: ?Object): Unit {
+    match (obj) {
+        case Some(o) => match (o) {
+            case k: IndexAccess => k.indexStore(index, value)
             case _ => ()
         }
+        case None => ()
     }
 }
 
@@ -33,14 +37,12 @@ class Class0 <: IndexAccess {
     var f0: ?Object
     var f1: ?Object
 
-    public init(f0!: ?Object,
-        f1!: ?Object,
-    ) {
+    public init(f0: ?Object, f1: ?Object) {
         this.f0 = f0
         this.f1 = f1
     }
 
-    public func loadField(index: Int64): ?Object {
+    public func indexLoad(index: Int64): ?Object {
         match (index % 2) {
             case 0 => f0
             case 1 => f1
@@ -48,7 +50,7 @@ class Class0 <: IndexAccess {
         }
     }
 
-    public func storeField(index: Int64, value: ?Object): Unit {
+    public func indexStore(index: Int64, value: ?Object): Unit {
         match (index % 2) {
             case 0 => f0 = value
             case 1 => f1 = value
@@ -59,14 +61,14 @@ class Class0 <: IndexAccess {
 
 
 func fun1(localsCount: Int64): ?Object {
-    var l0: ?Object = Class0(None, None);
-    l0?.storeField(0, l0?.loadField(1));
-    l0?.storeField(1, l0?.loadField(0));
+    let l0: ?Object = Class0(None, None);
+    storeField(l0, 0, loadField(l0, 1));
+    storeField(l0, 1, loadField(l0, 0));
     return None;
 }
 
 func mainBodyImpl(localsCount: Int64): ?Object {
-    var l0: ?Object = call(localsCount, 1, { x => fun1(x) });
+    let l0: ?Object = call(localsCount, 1, { x => fun1(x) });
     return None
 }
 
@@ -76,7 +78,7 @@ func mainBody(): Unit {
 }
 
 main(): Int64 {
-    for (i in 0..100000) {
+    for (_ in 0..100000) {
         mainBody()
     }
     return 0

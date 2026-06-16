@@ -1,23 +1,27 @@
 import std.ref.*
 
 interface IndexAccess {
-    func loadField(index: Int64): ?Object
-    func storeField(index: Int64, value: ?Object): Unit
+    func indexLoad(index: Int64): ?Object
+    func indexStore(index: Int64, value: ?Object): Unit
 }
 
-extend Object {
-    public func loadField(index: Int64): ?Object {
-        match (this) {
-            case k: IndexAccess => k.loadField(index)
+func loadField(obj: ?Object, index: Int64): ?Object {
+    match (obj) {
+        case Some(o) => match (o) {
+            case k: IndexAccess => k.indexLoad(index)
             case _ => None
         }
+        case None => None
     }
+}
 
-    public func storeField(index: Int64, value: ?Object): Unit {
-        match (this) {
-            case k: IndexAccess => k.storeField(index, value)
+func storeField(obj: ?Object, index: Int64, value: ?Object): Unit {
+    match (obj) {
+        case Some(o) => match (o) {
+            case k: IndexAccess => k.indexStore(index, value)
             case _ => ()
         }
+        case None => ()
     }
 }
 
@@ -40,7 +44,7 @@ func mainBody(): Unit {
 }
 
 main(): Int64 {
-    for (i in 0..100000) {
+    for (_ in 0..100000) {
         mainBody()
     }
     return 0
