@@ -28,7 +28,7 @@ func storeField(obj: ?Object, index: Int64, value: ?Object): Unit {
 func call(localsCount: Int64, blockLocalsCount: Int64, block: (Int64) -> ?Object): ?Object {
     let nextLocalsCount = localsCount + blockLocalsCount
     if (nextLocalsCount > 200) {
-        return None
+        return None<Object>
     }
     return block(nextLocalsCount)
 }
@@ -37,9 +37,9 @@ func call(localsCount: Int64, blockLocalsCount: Int64, block: (Int64) -> ?Object
 func mainBodyImpl(localsCount: Int64): ?Object {
     spawn { =>
         let localsCount: Int64 = 0
-        None;
+        None<Object>;
     }
-    return None
+    return None<Object>
 }
 
 func mainBody(): Unit {

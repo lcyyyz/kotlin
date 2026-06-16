@@ -28,7 +28,7 @@ func storeField(obj: ?Object, index: Int64, value: ?Object): Unit {
 func call(localsCount: Int64, blockLocalsCount: Int64, block: (Int64) -> ?Object): ?Object {
     let nextLocalsCount = localsCount + blockLocalsCount
     if (nextLocalsCount > 200) {
-        return None
+        return None<Object>
     }
     return block(nextLocalsCount)
 }
@@ -61,15 +61,15 @@ class Class0 <: IndexAccess {
 
 
 func fun1(localsCount: Int64): ?Object {
-    let l0: ?Object = Class0(None, None);
+    let l0: ?Object = Class0(None<Object>, None<Object>);
     storeField(l0, 0, loadField(l0, 1));
     storeField(l0, 1, loadField(l0, 0));
-    return None;
+    return None<Object>;
 }
 
 func mainBodyImpl(localsCount: Int64): ?Object {
     let l0: ?Object = call(localsCount, 1, { x => fun1(x) });
-    return None
+    return None<Object>
 }
 
 func mainBody(): Unit {

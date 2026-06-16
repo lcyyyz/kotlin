@@ -28,7 +28,7 @@ func storeField(obj: ?Object, index: Int64, value: ?Object): Unit {
 func call(localsCount: Int64, blockLocalsCount: Int64, block: (Int64) -> ?Object): ?Object {
     let nextLocalsCount = localsCount + blockLocalsCount
     if (nextLocalsCount > 200) {
-        return None
+        return None<Object>
     }
     return block(nextLocalsCount)
 }
@@ -59,7 +59,7 @@ class Class0 <: IndexAccess {
     }
 }
 
-private var g1: ?Object = None
+private var g1: ?Object = None<Object>
 
 func fun2(localsCount: Int64, l0: ?Object, l1: ?Object): ?Object {
     g1 = l0;
@@ -68,21 +68,21 @@ func fun2(localsCount: Int64, l0: ?Object, l1: ?Object): ?Object {
         let localsCount: Int64 = 0
         call(localsCount, 3, { x => fun3(x, l1) });
     }
-    return None;
+    return None<Object>;
 }
 
 func fun3(localsCount: Int64, l0: ?Object): ?Object {
-    let l1: ?Object = Class0(None, None);
-    let l2: ?Object = call(localsCount, 2, { x => fun2(x, l0, None) });
+    let l1: ?Object = Class0(None<Object>, None<Object>);
+    let l2: ?Object = call(localsCount, 2, { x => fun2(x, l0, None<Object>) });
     return loadField(loadField(loadField(l0, 1), 3), 4);
 }
 
 func mainBodyImpl(localsCount: Int64): ?Object {
-    let l0: ?Object = Class0(None, None);
+    let l0: ?Object = Class0(None<Object>, None<Object>);
     let l1: ?Object = l0;
     let l2: ?Object = call(localsCount, 3, { x => fun3(x, l0) });
-    let l3: ?Object = call(localsCount, 2, { x => fun2(x, None, None) });
-    return None
+    let l3: ?Object = call(localsCount, 2, { x => fun2(x, None<Object>, None<Object>) });
+    return None<Object>
 }
 
 func mainBody(): Unit {

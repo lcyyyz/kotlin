@@ -40,7 +40,7 @@ class LocalScopeResolver(
      * The local will be added to the scope only after [block] has executed.
      */
     fun allocateLocal(block: (String) -> Unit) {
-        val local = DefinitionLocal(locals.size, mutable = true)
+        val local = DefinitionLocal(locals.size, mutable = false)
         block(computeName(local))
         locals.add(local)
     }

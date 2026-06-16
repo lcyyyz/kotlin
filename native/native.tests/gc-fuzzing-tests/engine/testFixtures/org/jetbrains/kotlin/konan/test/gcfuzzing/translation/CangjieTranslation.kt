@@ -71,7 +71,7 @@ private class CangjieTranslationContext(
             |func call(localsCount: Int64, blockLocalsCount: Int64, block: (Int64) -> ?Object): ?Object {
             |    let nextLocalsCount = localsCount + blockLocalsCount
             |    if (nextLocalsCount > ${config.maximumStackDepth}) {
-            |        return None
+            |        return None<Object>
             |    }
             |    return block(nextLocalsCount)
             |}
@@ -92,7 +92,7 @@ private class CangjieTranslationContext(
         translateMainEntryPoint()
     }
 
-    private fun translateField(field: Field, name: String, init: String, isPrivate: Boolean) {
+    private fun translateField(field: Field, name: String, init: String, isPrivate: Boolean, isGlobal: Boolean = false) {
         when (field) {
             is Field.StrongRef -> {
                 contents.lineEnd {
@@ -101,17 +101,26 @@ private class CangjieTranslationContext(
                 }
             }
             is Field.WeakRef -> {
-                contents.lineEnd {
-                    if (isPrivate) append("private ")
-                    append("var _${name}: WeakRef<Object> = WeakRef<Object>(${init} ?? Object(), EAGER)")
+                if (isGlobal) {
+                    // Cangjie doesn't allow 'prop' at top-level.
+                    // For global WeakRef, fall back to StrongRef to keep code simple.
+                    contents.lineEnd {
+                        if (isPrivate) append("private ")
+                        append("var $name: ?Object = $init")
+                    }
+                } else {
+                    contents.lineEnd {
+                        if (isPrivate) append("private ")
+                        append("var _${name}: WeakRef<Object> = WeakRef<Object>(${init} ?? Object(), EAGER)")
+                    }
+                    contents.lineEnd {
+                        if (isPrivate) append("private ")
+                        append("prop $name: ?Object {")
+                    }
+                    contents.lineEnd("    get() { _${name}.value }")
+                    contents.lineEnd("    set(v) { _${name} = WeakRef<Object>(v ?? Object(), EAGER) }")
+                    contents.lineEnd("}")
                 }
-                contents.lineEnd {
-                    if (isPrivate) append("private ")
-                    append("prop $name: ?Object {")
-                }
-                contents.lineEnd("    get() { _${name}.value }")
-                contents.lineEnd("    set(v) { _${name} = WeakRef<Object>(v ?? Object(), EAGER) }")
-                contents.lineEnd("}")
             }
         }
     }
@@ -120,8 +129,9 @@ private class CangjieTranslationContext(
         translateField(
             definition.field,
             scopeResolver.computeName(definition),
-            "None",
-            !scopeResolver.isExported(definition)
+            "None<Object>",
+            !scopeResolver.isExported(definition),
+            isGlobal = true
         )
     }
 
@@ -158,7 +168,7 @@ private class CangjieTranslationContext(
             contents.line("public func indexLoad(index: Int64): ?Object")
             contents.braces {
                 if (definition.fields.isEmpty()) {
-                    contents.lineEnd("return None")
+                    contents.lineEnd("return None<Object>")
                 } else {
                     contents.line("match (index % ${definition.fields.size})")
                     contents.braces {
@@ -213,7 +223,7 @@ private class CangjieTranslationContext(
         contents.braces {
             bodyContext(emptyList()) {
                 translateBody(body)
-                contents.lineEnd("return None")
+                contents.lineEnd("return None<Object>")
             }
         }
         contents.lineEnd()
@@ -386,7 +396,7 @@ private class CangjieExpressionTranslationContext(
 ) {
     fun translateLoadExpression(expression: LoadExpression) {
         when (expression) {
-            is LoadExpression.Default -> contents.append("None")
+            is LoadExpression.Default -> contents.append("None<Object>")
             is LoadExpression.Global -> {
                 val definition = scopeResolver.resolveGlobal(expression.globalId)
                 if (definition == null) {

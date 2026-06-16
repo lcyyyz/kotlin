@@ -28,7 +28,7 @@ func storeField(obj: ?Object, index: Int64, value: ?Object): Unit {
 func call(localsCount: Int64, blockLocalsCount: Int64, block: (Int64) -> ?Object): ?Object {
     let nextLocalsCount = localsCount + blockLocalsCount
     if (nextLocalsCount > 200) {
-        return None
+        return None<Object>
     }
     return block(nextLocalsCount)
 }
@@ -93,31 +93,31 @@ class Class0 <: IndexAccess {
 
 
 func fun1(localsCount: Int64, l0: ?Object): ?Object {
-    let l1: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l1: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 0, l1);
-    let l2: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l2: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 1, l2);
-    let l3: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l3: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 2, l3);
-    let l4: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l4: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 3, l4);
-    let l5: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l5: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 4, l5);
-    let l6: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l6: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 5, l6);
-    let l7: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l7: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 6, l7);
-    let l8: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l8: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 7, l8);
-    let l9: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l9: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 8, l9);
-    let l10: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l10: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     storeField(l0, 9, l10);
     return loadField(l0, 9);
 }
 
 func mainBodyImpl(localsCount: Int64): ?Object {
-    let l0: ?Object = Class0(None, None, None, None, None, None, None, None, None, None);
+    let l0: ?Object = Class0(None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>, None<Object>);
     let l1: ?Object = call(localsCount, 11, { x => fun1(x, l0) });
     let l2: ?Object = call(localsCount, 11, { x => fun1(x, l0) });
     let l3: ?Object = call(localsCount, 11, { x => fun1(x, l1) });
@@ -218,7 +218,7 @@ func mainBodyImpl(localsCount: Int64): ?Object {
     let l98: ?Object = call(localsCount, 11, { x => fun1(x, l96) });
     let l99: ?Object = call(localsCount, 11, { x => fun1(x, l97) });
     let l100: ?Object = call(localsCount, 11, { x => fun1(x, l98) });
-    return None
+    return None<Object>
 }
 
 func mainBody(): Unit {

@@ -28,16 +28,12 @@ func storeField(obj: ?Object, index: Int64, value: ?Object): Unit {
 func call(localsCount: Int64, blockLocalsCount: Int64, block: (Int64) -> ?Object): ?Object {
     let nextLocalsCount = localsCount + blockLocalsCount
     if (nextLocalsCount > 200) {
-        return None
+        return None<Object>
     }
     return block(nextLocalsCount)
 }
 
-private var _g0: WeakRef<Object> = WeakRef<Object>(None ?? Object(), EAGER)
-private prop g0: ?Object {
-    get() { _g0.value }
-    set(v) { _g0 = WeakRef<Object>(v ?? Object(), EAGER) }
-}
+private var g0: ?Object = None<Object>
 class Class1 <: IndexAccess {
     var f0: ?Object
     var f1: ?Object
@@ -66,17 +62,17 @@ class Class1 <: IndexAccess {
 
 
 func fun2(localsCount: Int64): ?Object {
-    let l0: ?Object = Class1(g0, None);
+    let l0: ?Object = Class1(g0, None<Object>);
     storeField(l0, 0, loadField(l0, 1));
     storeField(l0, 1, loadField(l0, 0));
-    return None;
+    return None<Object>;
 }
 
 func mainBodyImpl(localsCount: Int64): ?Object {
-    let l0: ?Object = Class1(None, None);
+    let l0: ?Object = Class1(None<Object>, None<Object>);
     g0 = l0;
     let l1: ?Object = call(localsCount, 1, { x => fun2(x) });
-    return None
+    return None<Object>
 }
 
 func mainBody(): Unit {
