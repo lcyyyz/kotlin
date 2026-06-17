@@ -1,0 +1,73 @@
+Kotlin 项目 gc-fuzzing-tests 构建环境配置总结
+
+---
+问题 1：spdx-gradle-plugin-0.11.0.jar 依赖解析失败
+
+现象：构建在 :gradle-build-conventions:gradle-plugins-common:generateExternalPluginSpecBuilders 任务失败，找不到 org.spdx:spdx-gradle-plugin:0.11.0。
+
+根因：Kotlin 项目所有 Maven 仓库都通过 JetBrains 的 cache-redirector.jetbrains.com 缓存代理访问，在国内该代理不稳定，特定路径返回 502 或找不到工件。
+
+解决：修改了 7 个文件：
+- 4 个 gradle.properties（根目录、repo/gradle-build-conventions、repo/gradle-settings-conventions、kotlin-native/build-tools）：设置 cacheRedirectorEnabled=false，注释掉 systemProp.org.gradle.internal.plugins.portal.url.override
+- repo/gradle-build-conventions/gradle-plugins-common/build.gradle.kts：将 mavenCentral { setUrl("https://cache-redirector...") } 和 g-redirector...") } 改为标准的 mavenCentral()和 google()
+- repo/gradle-build-conventions/buildsrc-compat/build.gradle.kts：同上
+- settings.gradle.kts：将 pluginManagement  "https://cache-redirector...") } 改为mavenCentral()
+
+---
+问题 2：缺少 JDK 8
+
+现象：spdx 问题解决后，构建报错 Cannot find a Java installation matching: {languageVersion=8}，:atomicfu 模块需要 JDK 8 编译。
+
+根因：Kotlin 是多模块项目，不同模块需要不同 JDK 版本。gradle.properties 中的 org.gradle.java.installations.fromEnv 声明了环境变量到 JDK 的映射，JDK 8 对应的环境变量是 JDK_1_8。
+
+解决：
+- 安装 Adoptium Temurin JDK 8
+- 用 setx 设置永久环境变量 JDK_1_8 指向 JDK 8 安装路径
+
+---
+问题 3：缺少 JDK 11
+
+现象：构建报错 Cannot find a Java installati=11}，:kotlin-stdlib:compileKotlinJvm 需要JDK 11。
+
+解决：
+- 安装 Adoptium Temurin JDK 11
+- 设置环境变量 JDK_11_0 和 JDK_11
+
+
+现象：构建报错 The Kotlin/Native part of the project is currently disabled。
+
+根因：gradle.properties 中 kotlin.native.enabled=false，Native 相关功能默认关闭。
+
+解决：在项目根目录创建 local.properties，写入 kotlin.native.enabled=true。
+
+---
+问题 5：缺少 JDK 25
+
+现象：构建报错 Cannot find a Java installation matching: {languageVersion=25}，:native:unsafe-mem:compileJdk25Java 需要 JDK 25。
+
+解决：
+- 安装 Adoptium Temurin JDK 25
+- 设置环境变量 JDK_25_0
+- 在 gradle.properties 的 org.gradle.java.installations.fromEnv 列表末尾追加 JDK_25_0
+
+---
+问题 6：GitHub 下载超时 / cache-redirector 502
+
+现象：
+- 关掉 cache-redirector 后，google:breakpad:2024.02.16 从 GitHub 下载超时（国内 GitHub 被墙）
+- 重新启用 cache-redirector 后，JetBrains intellij-repository 走代理返回 502 Bad Gateway
+
+
+---
+问题 7：缺少 Visual Studio C++ 工具链
+
+现象：Kotlin/Native 编译 C/C++ 代码时报 fatal error: 'stdlib.h' file not found、'time.h' file not found 等，clang 找不到标准 C 头文件。
+
+根因：Kotlin/Native 在 Windows 上需要用 clang 编译 native 代码（如 libllvmext、libclangext 等），clang 依赖 MSVC 工具链提供的 Windows SDK 头文件。
+
+解决：安装 Visual Studio 2022 Build Tools，勾选 "使用 C++ 的桌面开发" 工作负载（手动下载安装）。
+
+---
+当前状态
+
+所有 Java/Kotlin 依赖和 native 编译环境已就绪，最后遇到一个 Gradle 构建缓存损坏问题（classpath-snapshot 文件），清理compiler/fir/raw-fir/light-tree2fir/build 目录后重跑即可。

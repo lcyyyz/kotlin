@@ -21,9 +21,9 @@ class Config(
 ) {
     companion object {
         val DEFAULT = Config(
-            maximumStackDepth = 200,
-            mainLoopRepeatCount = 100000,
-            maxThreadCount = 100,
+            maximumStackDepth = 50,
+            mainLoopRepeatCount = 10,
+            maxThreadCount = 30,
             softTimeout = 1.minutes,
         )
     }

@@ -42,6 +42,22 @@ private class CangjieTranslationContext(
             raw(
                 """
             |import std.ref.*
+            |import std.sync.*
+            |
+            |let maxThreads: Int64 = ${config.maxThreadCount}
+            |var _threadCount: AtomicInt64 = AtomicInt64(maxThreads)
+            |
+            |func tryRegisterThread(): Bool {
+            |    if (_threadCount.fetchSub(1) <= 0) {
+            |        _threadCount.fetchAdd(1)
+            |        return false
+            |    }
+            |    return true
+            |}
+            |
+            |func unregisterThread(): Unit {
+            |    _threadCount.fetchAdd(1)
+            |}
             |
             |interface IndexAccess {
             |    func indexLoad(index: Int64): ?Object
@@ -362,6 +378,7 @@ private class CangjieBodyTranslationContext(
     private fun translateSpawnThreadStatement(statement: BodyStatement.SpawnThread) {
         contents.lineEnd("spawn { =>")
         contents.indent {
+            contents.lineEnd("if (!tryRegisterThread()) { return }")
             contents.lineEnd("let localsCount: Int64 = 0")
             contents.lineEnd {
                 expressionContext {
@@ -369,6 +386,7 @@ private class CangjieBodyTranslationContext(
                 }
                 append(";")
             }
+            contents.lineEnd("unregisterThread()")
         }
         contents.lineEnd("}")
     }

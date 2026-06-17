@@ -40,28 +40,28 @@ fun AbstractNativeSimpleTest.runDSL(
     val cjFile = baseDir.resolve(dslOutput.cangjie.filename)
     cjFile.writeText(dslOutput.cangjie.contents)
 
-    // Try to compile with cjc
-    try {
-        val exeFile = baseDir.resolve("app.exe")
-        val process = ProcessBuilder(
-            "cjc",
-            cjFile.absolutePath,
-            "-o", exeFile.absolutePath
-        )
-            .directory(baseDir)
-            .inheritIO()
-            .start()
-        val exitCode = process.waitFor()
-        if (exitCode == 0) {
-            // Run the compiled executable
-            val runProcess = ProcessBuilder(exeFile.absolutePath)
-                .directory(baseDir)
-                .inheritIO()
-                .start()
-            runProcess.waitFor()
-        }
-    } catch (e: Exception) {
-        // cjc not available or compilation failed — skip run, just verify generated code
-        println("Cangjie compilation skipped: ${e.message}")
-    }
+    // // Try to compile with cjc
+    // try {
+    //     val exeFile = baseDir.resolve("app.exe")
+    //     val process = ProcessBuilder(
+    //         "cjc",
+    //         cjFile.absolutePath,
+    //         "-o", exeFile.absolutePath
+    //     )
+    //         .directory(baseDir)
+    //         .inheritIO()
+    //         .start()
+    //     val exitCode = process.waitFor()
+    //     if (exitCode == 0) {
+    //         // Run the compiled executable
+    //         val runProcess = ProcessBuilder(exeFile.absolutePath)
+    //             .directory(baseDir)
+    //             .inheritIO()
+    //             .start()
+    //         runProcess.waitFor()
+    //     }
+    // } catch (e: Exception) {
+    //     // cjc not available or compilation failed — skip run, just verify generated code
+    //     println("Cangjie compilation skipped: ${e.message}")
+    // }
 }

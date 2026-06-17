@@ -29,9 +29,7 @@ pluginManagement {
                 includeGroup("com.android.tools")
             }
         }
-        mavenCentral {
-            url = uri("https://cache-redirector.jetbrains.com/maven-central")
-        }
+        mavenCentral()
         gradlePluginPortal()
     }
 
@@ -93,7 +91,11 @@ dependencyResolutionManagement {
             }
         }
     }
-
+    repositories {
+        maven("https://repo1.maven.org/maven2")
+        maven("https://plugins.gradle.org/m2")
+        mavenCentral()
+    }
     versionCatalogs {
         create("composeRuntimeSnapshot") {
             from(files("plugins/compose/compose-runtime-snapshot-versions.toml"))
